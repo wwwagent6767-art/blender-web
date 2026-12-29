@@ -571,3 +571,46 @@ button:focus-visible,input:focus-visible {
 
 
 .mesh-physics-note{padding:8px;border:1px solid #806a4b;border-radius:6px;background:#332f29;color:#d8c3a8;font-size:9px;line-height:1.55}
+
+
+/* Touch-first interaction and small-screen ergonomics */
+html,body,#root{overscroll-behavior:none}
+button,.tool-button,.shape-button,.model-action,.paint-mode,.outliner-object{
+  -webkit-tap-highlight-color:transparent;
+  touch-action:manipulation;
+}
+input,select,textarea{font-size:16px}
+.viewport-canvas{touch-action:none}
+@media (pointer:coarse){
+  button,.tool-button,.shape-button,.model-action,.paint-mode,.stage-controls button{
+    min-height:42px;
+  }
+  .swatch{min-height:34px}
+  .property-inspector input[type=range],.hue-row input{min-height:34px}
+  .stage-controls{overflow-x:auto;max-width:58vw;scrollbar-width:none}
+  .stage-controls::-webkit-scrollbar{display:none}
+}
+@media(max-width:850px){
+  .topbar{padding-left:max(9px,env(safe-area-inset-left));padding-right:max(9px,env(safe-area-inset-right))}
+  .workspace{min-height:0}
+  .left-panel,.right-panel{-webkit-overflow-scrolling:touch}
+  .left-panel{padding-bottom:max(16px,env(safe-area-inset-bottom))}
+  .stage-toolbar{gap:8px;min-width:0}
+  .stage-toolbar>div:first-child{min-width:0}
+  .stage-sub{display:none}
+  .stage-footer{padding-bottom:env(safe-area-inset-bottom)}
+}
+@media(max-width:560px){
+  .workspace{grid-template-columns:104px minmax(0,1fr)}
+  .left-panel{padding-left:5px;padding-right:5px}
+  .panel-heading{letter-spacing:.08em}
+  .tool-button{min-height:44px;gap:3px;font-size:10px}
+  .tool-button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .shape-button{min-height:48px}
+  .stage-toolbar{padding:0 7px}
+  .stage-controls{max-width:52vw;gap:2px}
+  .stage-controls button{padding:5px 6px;font-size:9px;white-space:nowrap}
+  .viewport-tip{max-width:88%;overflow:hidden;text-overflow:ellipsis}
+  .axis-widget{right:9px;bottom:9px;transform:scale(.82);transform-origin:bottom right}
+  .statusbar{padding-left:7px;padding-right:7px;font-size:8px}
+}
