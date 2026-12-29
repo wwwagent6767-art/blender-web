@@ -252,6 +252,9 @@ export default function App() {
           paintAt(paintingMesh, hit.uv);
           setSelectedName(paintingMesh.name);
           selectedRef.current = paintingMesh;
+          const bounds = new THREE.Box3().setFromObject(paintingMesh); const size = bounds.getSize(new THREE.Vector3());
+          const paintMaterial = (Array.isArray(paintingMesh.material) ? paintingMesh.material[0] : paintingMesh.material) as THREE.MeshStandardMaterial;
+          setInspector({ length: Number(size.x.toFixed(3)), breadth: Number(size.z.toFixed(3)), height: Number(size.y.toFixed(3)), opacity: paintMaterial.opacity, color: '#' + paintMaterial.color.getHexString() });
           controls.enabled = false;
         }
         return;
@@ -506,13 +509,13 @@ export default function App() {
             <label className="control-label">Length (X)<input type="number" min="0.001" step="0.1" value={inspector.length} onChange={e => updateSelectedDimension('x', Number(e.target.value))} /></label>
             <label className="control-label">Breadth (Z)<input type="number" min="0.001" step="0.1" value={inspector.breadth} onChange={e => updateSelectedDimension('z', Number(e.target.value))} /></label>
             <label className="control-label">Height (Y)<input type="number" min="0.001" step="0.1" value={inspector.height} onChange={e => updateSelectedDimension('y', Number(e.target.value))} /></label>
-            <label className="control-label">Opacity <strong>{Math.round(inspector.opacity * 100)}%</strong><input type="range" min="0.05" max="1" step="0.01" value={inspector.opacity} onChange={e => updateSelectedMaterial({ opacity: Number(e.target.value) })} /></label>
+            <label className="control-label">Opacity <strong>{Math.round(inspector.opacity * 100)}%</strong><input type="range" min="0" max="1" step="0.01" value={inspector.opacity} onChange={e => updateSelectedMaterial({ opacity: Number(e.target.value) })} /></label>
             <label className="control-label">Object color<input type="color" value={inspector.color} onChange={e => updateSelectedMaterial({ color: e.target.value })} /></label>
           </div> : <p className="panel-hint">Left-click a 3D shape to activate its properties.</p>}
           <div className="panel-divider" />
           <div className="panel-heading">SELECTION <span>07</span></div>
           <div className="selection-card"><span className="selection-glyph">◇</span><div><b>{selectedName}</b><small>{selectedName === 'Nothing selected' ? 'Click an object in the stage' : 'Mesh object · editable'}</small></div></div>
-          <p className="panel-hint">Select tool: click an object to apply color. Brush tool: drag to paint. Boolean Union fuses overlapping solids; GLB export saves visible models.</p>
+          <p className="panel-hint">Select tool: click an object to inspect it. Brush tool: drag to paint. Boolean Union fuses overlapping solids; GLB export saves visible models.</p>
         </aside>
       </section>
       <footer className="statusbar"><span><i className="status-live" /> READY</span><span>BLENDER-WEB · INTERACTIVE 3D STAGE</span><span>Three.js · WebGL</span></footer>
