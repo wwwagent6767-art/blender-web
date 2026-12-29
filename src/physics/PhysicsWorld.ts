@@ -13,8 +13,6 @@ import type {
   PhysicsRaycastHit,
   RigidBodyConfig,
 } from './PhysicsTypes';
-import { HavokBackend } from './backends/HavokBackend';
-import { RapierBackend } from './backends/RapierBackend';
 
 export type CollisionEventListener = (events: PhysicsCollisionEvent[]) => void;
 
@@ -54,8 +52,13 @@ export class PhysicsWorld implements IDisposable {
       this.activeBackend = null;
     }
 
+    // Load only the selected physics backend. This keeps the initial
+    // application bundle smaller and avoids downloading/initializing the
+    // unused physics runtime during normal startup.
     const nextBackend: IPhysicsBackend =
-      backendId === 'havok' ? new HavokBackend() : new RapierBackend();
+      backendId === 'havok'
+        ? new (await import('./backends/HavokBackend')).HavokBackend()
+        : new (await import('./backends/RapierBackend')).RapierBackend();
     await nextBackend.initialize(options);
 
     this.activeBackend = nextBackend;
