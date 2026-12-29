@@ -192,6 +192,16 @@ export default function App() {
         texture.colorSpace = THREE.SRGBColorSpace;
         texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
         const mat = mesh.material as THREE.MeshStandardMaterial;
+        // Start with the object's existing base color. A blank canvas texture is
+        // transparent/black in WebGL and would make the whole mesh look black.
+        const originalBaseColor = '#' + mat.color.getHexString();
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = originalBaseColor;
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        // The canvas now carries the original color; keep the material white so
+        // newly painted colors are not multiplied by the old base color.
         mat.color.set('#ffffff');
         mat.map = texture;
         mat.needsUpdate = true;
@@ -202,8 +212,12 @@ export default function App() {
       if (!ctx) return;
       const x = uv.x * canvas.width;
       const y = (1 - uv.y) * canvas.height;
-      const px = previous ? previous.x * canvas.width : x;
-      const py = previous ? (1 - previous.y) * canvas.height : y;
+      // UV islands can wrap from 1 back to 0 at a seam. Never draw a
+      // giant diagonal across the texture when that happens.
+      const crossesUvSeam = previous &&
+        (Math.abs(uv.x - previous.x) > 0.45 || Math.abs(uv.y - previous.y) > 0.45);
+      const px = previous && !crossesUvSeam ? previous.x * canvas.width : x;
+      const py = previous && !crossesUvSeam ? (1 - previous.y) * canvas.height : y;
       ctx.strokeStyle = colorRef.current;
       ctx.fillStyle = colorRef.current;
       ctx.lineWidth = brushSizeRef.current * 2.5;
