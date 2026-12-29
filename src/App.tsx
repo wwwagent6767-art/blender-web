@@ -204,6 +204,7 @@ export default function App() {
         // Start with the object's existing base color. A blank canvas texture is
         // transparent/black in WebGL and would make the whole mesh look black.
         const originalBaseColor = '#' + mat.color.getHexString();
+        mesh.userData.paintBaseColor = originalBaseColor;
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.fillStyle = originalBaseColor;
@@ -229,7 +230,7 @@ export default function App() {
       const py = previous && !crossesUvSeam ? (1 - previous.y) * canvas.height : y;
       ctx.save();
       ctx.globalAlpha = brushOpacityRef.current;
-      ctx.strokeStyle = eraserRef.current ? ('#' + ((mesh.material as THREE.MeshStandardMaterial).color.getHexString())) : colorRef.current;
+      ctx.strokeStyle = eraserRef.current ? (mesh.userData.paintBaseColor as string || '#ffffff') : colorRef.current;
       ctx.fillStyle = ctx.strokeStyle;
       ctx.lineWidth = brushSizeRef.current * 2.5;
       ctx.lineCap = 'round';
