@@ -1,0 +1,6 @@
+{
+  "name": "AetherCore 3D Engine",
+  "description": "Modular TypeScript 3D creation engine foundation with Three.js, Rapier 3D, Havok Physics, and Theatre.js.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
