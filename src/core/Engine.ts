@@ -64,8 +64,9 @@ export class Engine implements IDisposable {
     this.runtime.lifecycle.transitionTo('initializing');
 
     try {
-      this.compatibility = Lifecycle.probeBrowserCompatibility();
-
+      // Compatibility is already probed once in the constructor. Recreating a
+      // temporary WebGL context here adds startup work and can exhaust context
+      // limits on constrained browsers without providing new information.
       await this.renderer.initialize({
         container: this.config.container,
         preferredBackend: this.config.preferredRenderBackend ?? 'webgl',
