@@ -281,6 +281,8 @@ export default function App() {
           scene.add(mesh);
           objectsRef.current.push(mesh);
           selectedRef.current = mesh;
+          setPosition({ x: mesh.position.x, y: mesh.position.y, z: mesh.position.z });
+          setIsTextSelected(false);
           setSelectedName(mesh.name);
           const bounds = new THREE.Box3().setFromObject(mesh); const size = bounds.getSize(new THREE.Vector3());
           const mat = mesh.material as THREE.MeshStandardMaterial;
@@ -319,6 +321,7 @@ export default function App() {
         setStatus('Selected ' + mesh.name);
       } else {
         selectedRef.current = null;
+        setIsTextSelected(false);
         setSelectedName('Nothing selected');
         setStatus('Selection cleared');
       }
@@ -561,7 +564,7 @@ export default function App() {
           <div className="panel-heading">SCENE OUTLINER <span>{objectCount}</span></div>
           <div className="outliner-row"><span>▾</span><span className="collection-icon">▰</span><b>Scene Collection</b></div>
           <div className="outliner-row nested"><span>◉</span><span className="object-icon">▱</span><span>Stage</span></div>
-          {objectsRef.current.length === 0 ? <p className="outliner-empty">No objects yet. Choose a primitive, then click the 3D stage.</p> : objectsRef.current.map((mesh) => <button type="button" className={'outliner-row nested outliner-object ' + (selectedName === mesh.name ? 'selected-row' : '')} key={mesh.uuid} onClick={() => { selectedRef.current = mesh; setSelectedName(mesh.name); const bounds = new THREE.Box3().setFromObject(mesh); const size = bounds.getSize(new THREE.Vector3()); const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial; setInspector({ length: Number(size.x.toFixed(3)), breadth: Number(size.z.toFixed(3)), height: Number(size.y.toFixed(3)), opacity: mat.opacity, color: '#' + mat.color.getHexString() }); setStatus('Selected ' + mesh.name); }}><span>◉</span><span className="object-icon">◇</span><span>{mesh.name}</span></button>)}
+          {objectsRef.current.length === 0 ? <p className="outliner-empty">No objects yet. Choose a primitive, then click the 3D stage.</p> : objectsRef.current.map((mesh) => <button type="button" className={'outliner-row nested outliner-object ' + (selectedName === mesh.name ? 'selected-row' : '')} key={mesh.uuid} onClick={() => { selectedRef.current = mesh; setIsTextSelected(Boolean(mesh.userData.isText)); setPosition({x:mesh.position.x,y:mesh.position.y,z:mesh.position.z}); if(mergeQueueRef.current.length&&!mesh.userData.isText&&!mergeQueueRef.current.includes(mesh)){pendingMergeRef.current=mesh;setMergePrompt({first:mergeQueueRef.current.map(m=>m.name).join(', '),second:mesh.name});} setSelectedName(mesh.name); const bounds = new THREE.Box3().setFromObject(mesh); const size = bounds.getSize(new THREE.Vector3()); const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial; setInspector({ length: Number(size.x.toFixed(3)), breadth: Number(size.z.toFixed(3)), height: Number(size.y.toFixed(3)), opacity: mat.opacity, color: '#' + mat.color.getHexString() }); setStatus('Selected ' + mesh.name); }}><span>◉</span><span className="object-icon">◇</span><span>{mesh.name}</span></button>)}
           <div className="panel-divider" />
           <div className="panel-heading">MODELING <span>04</span></div>
           <button className="model-action" onClick={mergeObjects}>Boolean Union (fuse solids)</button>
