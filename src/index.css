@@ -539,3 +539,19 @@ button:focus-visible,input:focus-visible {
   background: #202832;
 }
 .outliner-object.selected-row { color: #f4f7fa; }
+
+
+/* Transform, text authoring and topology inspection */
+.xyz-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.xyz-fields label{display:flex;flex-direction:column;gap:5px;color:#aebccc;font-size:10px}
+.xyz-fields input,.text-input,.property-inspector select,.property-inspector input[type=text]{width:100%;box-sizing:border-box;min-width:0;background:#1a222c;color:#e7edf4;border:1px solid #455263;border-radius:5px;padding:7px;font:inherit}
+.property-subheading{padding:7px 0 2px;color:#e8a16c;font-size:9px;font-weight:800;letter-spacing:.12em}
+.text-input{min-height:62px;resize:vertical;line-height:1.4}
+.text-style-row{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.text-style-row .paint-mode{min-width:0}
+.mesh-toggle{display:inline-flex;align-items:center;gap:5px;color:#b8c4d2;font-size:10px;white-space:nowrap}
+.mesh-toggle input{accent-color:#e8945a}
+.merge-confirm{margin-top:9px;padding:10px;border:1px solid #b8794f;border-radius:6px;background:#332b27;color:#f1e5dc;font-size:10px;line-height:1.5}
+.merge-confirm p{margin:0 0 8px}
+.merge-confirm .text-style-row{grid-template-columns:1fr 1fr}
+@media(max-width:560px){.xyz-fields{gap:4px}.xyz-fields input{padding:5px 3px}.mesh-toggle{font-size:9px}}
