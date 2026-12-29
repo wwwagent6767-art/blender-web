@@ -350,7 +350,7 @@ export default function App() {
           return canvas;
         };
         const splitToFaces = (ctx: CanvasRenderingContext2D, text: string, limit: number, maxFaces: number) => {
-          const words = text.split(/\\s+/).filter(Boolean);
+          const words = text.split(/\s+/).filter(Boolean);
           const chunks: string[] = [];
           let current = '';
           const pushWord = (word: string) => {
@@ -726,7 +726,7 @@ export default function App() {
           <div className="color-current"><span className="color-current-chip" style={{ background: color }} /><span>{color.toUpperCase()}</span><button className="choose-color-trigger" aria-expanded={showColorPicker} onClick={() => setShowColorPicker(v => !v)}>{showColorPicker ? 'Close' : 'Choose Color'}</button></div>
           {showColorPicker && <div className="paint-picker color-picker-popover">
             <div className="color-picker-head"><span>COLOR PICKER</span><input aria-label="Precise color selection" type="color" value={color} onChange={e => chooseColor(e.target.value)} /></div>
-            <button type="button" className="color-field" aria-label="Choose saturation and brightness" style={{ background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${hue},100%,50%))` }} onPointerDown={event => { const rect = event.currentTarget.getBoundingClientRect(); const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)); const value = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)); chooseColor(hsvToHex(hue, saturation, value)); }} />
+            <button type="button" className="color-field" aria-label="Choose saturation and brightness" style={{ background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${hue},100%,50%))` }} onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); const rect = event.currentTarget.getBoundingClientRect(); const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)); const value = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)); chooseColor(hsvToHex(hue, saturation, value)); }} onPointerMove={event => { if (event.buttons !== 1) return; const rect = event.currentTarget.getBoundingClientRect(); const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)); const value = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)); chooseColor(hsvToHex(hue, saturation, value)); }} />
             <label className="hue-row">HUE <input aria-label="Hue" type="range" min="0" max="360" value={hue} onChange={event => { const next = Number(event.target.value); setHue(next); chooseColor(hsvToHex(next, 1, 1)); }} /></label>
             <div className="color-picker-foot"><span>Selected color</span><code>{color.toUpperCase()}</code></div>
           </div>}
