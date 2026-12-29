@@ -44,13 +44,16 @@ export default function App() {
           container,
           physicsBackend: 'rapier',
           preferredRenderBackend: 'webgl',
-          enableStudioEnvironment: true,
+          enableStudioEnvironment: false,
           enableDefaultLights: true,
           enableOrbitControls: true,
           enableTheatreStudio: false,
           havokWasmPath: '/wasm/HavokPhysics.wasm',
         });
 
+        // Keep a cleanup reference before awaiting initialization. If renderer,
+        // WASM, or physics startup fails, the partially-created engine is still disposed.
+        localEngine = engine;
         await engine.initialize();
         if (isCancelled) {
           engine.dispose();
@@ -127,7 +130,6 @@ export default function App() {
         // Start real-time engine runtime loop
         engine.start();
 
-        localEngine = engine;
         engineRef.current = engine;
         window.__AETHERCORE_ENGINE__ = engine;
         window.runEngineVerificationSuite = runEngineVerificationSuite;
@@ -153,33 +155,10 @@ export default function App() {
           fpsFrameCount++;
         });
 
-        // Run verification suite in an offscreen decoupled pass (safe, non-destructive)
-        runBackgroundVerification();
       } catch (err) {
         if (!isCancelled) {
           console.error('[AetherCore] Engine boot failure:', err);
           setErrorMessage(err instanceof Error ? err.message : String(err));
-        }
-      }
-    }
-
-    async function runBackgroundVerification() {
-      try {
-        setVerificationRunning(true);
-        const report = await runEngineVerificationSuite({
-          container: null,
-          havokWasmPath: '/wasm/HavokPhysics.wasm',
-          enableTheatreStudio: false,
-        });
-        if (!isCancelled) {
-          setVerificationReport(report);
-          window.__AETHERCORE_REPORT__ = report;
-          setVerificationRunning(false);
-        }
-      } catch (err) {
-        if (!isCancelled) {
-          console.warn('[AetherCore] Background verification warning:', err);
-          setVerificationRunning(false);
         }
       }
     }
@@ -197,6 +176,27 @@ export default function App() {
       engineRef.current = null;
     };
   }, []);
+
+  const runVerification = async () => {
+    if (verificationRunning) return;
+    setVerificationRunning(true);
+    try {
+      // Diagnostics are deliberately opt-in: running a second full engine during
+      // startup competes with the live viewport for CPU, memory, and GPU time.
+      const report = await runEngineVerificationSuite({
+        container: null,
+        havokWasmPath: '/wasm/HavokPhysics.wasm',
+        enableTheatreStudio: false,
+      });
+      setVerificationReport(report);
+      window.__AETHERCORE_REPORT__ = report;
+    } catch (err) {
+      console.warn('[AetherCore] Verification warning:', err);
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVerificationRunning(false);
+    }
+  };
 
   const spawnPhysicsProbe = () => {
     const engine = engineRef.current;
@@ -356,10 +356,24 @@ export default function App() {
               <span className="text-emerald-400 font-medium">
                 12/12 Checks Verified
               </span>
+            ) : verificationReport ? (
+              <span className="text-zinc-400">Not all checks passed</span>
             ) : (
-              <span className="text-zinc-400">Verifying...</span>
+              <span className="text-zinc-400">Not run</span>
             )}
           </div>
+        </div>
+
+        {/* Diagnostics are opt-in to keep startup lightweight. */}
+        <div className="pt-2 border-t border-white/10">
+          <button
+            type="button"
+            onClick={runVerification}
+            disabled={verificationRunning || !engineReady}
+            className="w-full bg-white/10 hover:bg-white/15 disabled:opacity-40 text-zinc-200 rounded px-2.5 py-1.5 transition text-[11px]"
+          >
+            {verificationRunning ? 'Running diagnostics…' : 'Run diagnostics'}
+          </button>
         </div>
 
         {/* Real-Time Physics Test Controls */}
