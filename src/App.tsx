@@ -108,7 +108,8 @@ export default function App() {
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    const compactViewport = window.matchMedia('(max-width: 850px)').matches;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, compactViewport ? 1.2 : 1.5));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
@@ -131,7 +132,7 @@ export default function App() {
     const key = new THREE.DirectionalLight(0xffffff, 3.0);
     key.position.set(5, 10, 6);
     key.castShadow = true;
-    key.shadow.mapSize.set(512, 512);
+    key.shadow.mapSize.set(compactViewport ? 256 : 512, compactViewport ? 256 : 512);
     scene.add(key);
     const fill = new THREE.DirectionalLight(0x8ab8ff, 1.0);
     fill.position.set(-6, 4, -4);
@@ -172,11 +173,16 @@ export default function App() {
     let frame = 0;
     let active = true;
     const render = () => {
-      if (!active) return;
+      if (!active || document.hidden) return;
       frame = requestAnimationFrame(render);
       controls.update();
       renderer.render(scene, camera);
     };
+    const handleVisibilityChange = () => {
+      if (document.hidden) cancelAnimationFrame(frame);
+      else render();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     render();
 
     const raycast = (event: PointerEvent) => {
@@ -312,6 +318,7 @@ export default function App() {
         if (hit?.uv && hit.object instanceof THREE.Mesh) {
           paintingMesh = hit.object;
           drawingRef.current = true;
+          try { renderer.domElement.setPointerCapture(event.pointerId); } catch { /* Pointer capture is not available in every embedded browser. */ }
           lastUv = hit.uv.clone();
           paintAt(paintingMesh, hit.uv);
           setSelectedName(paintingMesh.name);
@@ -352,6 +359,7 @@ export default function App() {
       }
     };
     const endPaint = () => {
+      if (!drawingRef.current) return;
       drawingRef.current = false;
       paintingMesh = null;
       lastUv = undefined;
@@ -360,14 +368,17 @@ export default function App() {
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', endPaint);
+    window.addEventListener('pointercancel', endPaint);
 
     return () => {
       active = false;
       cancelAnimationFrame(frame);
       observer.disconnect();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', endPaint);
+      window.removeEventListener('pointercancel', endPaint);
       controls.dispose();
       objectsRef.current.forEach((mesh) => {
         mesh.geometry.dispose();
@@ -618,7 +629,7 @@ export default function App() {
             <label className="control-label">Height (Y)<input type="number" min="0.001" step="0.1" value={inspector.height} onChange={e => updateSelectedDimension('y', Number(e.target.value))} /></label>
             <label className="control-label">Opacity <strong>{Math.round(inspector.opacity * 100)}%</strong><input type="range" min="0" max="1" step="0.01" value={inspector.opacity} onChange={e => updateSelectedMaterial({ opacity: Number(e.target.value) })} /></label>
             <label className="control-label">Object color<input type="color" value={inspector.color} onChange={e => updateSelectedMaterial({ color: e.target.value })} /></label>
-            <button className="model-action" aria-label="Unnamed merge selection" onClick={() => { if (selectedRef.current && !selectedRef.current.userData.isText) { mergeQueueRef.current = [...mergeQueueRef.current.filter(mesh => mesh !== selectedRef.current), selectedRef.current]; setStatus('Merge source armed. Select another object.'); } }}> </button>
+            <button className="model-action" onClick={() => { if (selectedRef.current && !selectedRef.current.userData.isText) { mergeQueueRef.current = [...mergeQueueRef.current.filter(mesh => mesh !== selectedRef.current), selectedRef.current]; setStatus('Merge source armed. Select another object.'); } }}>Add selected object to Union selection</button>
             {mergePrompt && <div className="merge-confirm"><p>Do you want to merge {mergePrompt.first} with {mergePrompt.second}?</p><div className="text-style-row"><button className="paint-mode active" onClick={() => { const targets = [...mergeQueueRef.current, pendingMergeRef.current].filter(Boolean) as THREE.Mesh[]; mergeQueueRef.current=[]; pendingMergeRef.current=null; setMergePrompt(null); mergeObjects(targets); }}>Yes</button><button className="paint-mode" onClick={() => { mergeQueueRef.current=[]; pendingMergeRef.current=null; setMergePrompt(null); setStatus('Merge cancelled.'); }}>No</button></div></div>}
           </div> : <p className="panel-hint">Left-click a 3D shape to activate its properties.</p>}
           <div className="panel-divider" />
