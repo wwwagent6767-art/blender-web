@@ -1,405 +1,368 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Engine } from './core/Engine';
-import type { VerificationSuiteReport } from './verification/EngineVerificationSuite';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
-declare global {
-  interface Window {
-    __AETHERCORE_REPORT__?: VerificationSuiteReport;
-    __AETHERCORE_ENGINE__?: Engine;
-    runEngineVerificationSuite?: typeof import('./verification/EngineVerificationSuite').runEngineVerificationSuite;
-  }
-}
+type ShapeKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'torus';
+type ToolMode = 'select' | 'add' | 'brush';
+
+const SHAPES: { id: ShapeKind; label: string; icon: string }[] = [
+  { id: 'box', label: 'Cube', icon: '▧' },
+  { id: 'sphere', label: 'Sphere', icon: '●' },
+  { id: 'cylinder', label: 'Cylinder', icon: '▤' },
+  { id: 'cone', label: 'Cone', icon: '▲' },
+  { id: 'torus', label: 'Torus', icon: '◎' },
+];
+
+const PALETTE = ['#e7eaf0', '#ff5b57', '#ff9f43', '#ffd166', '#6bdba8', '#43b9e8', '#6587ff', '#a77bfa', '#f06ab5', '#202633'];
 
 export default function App() {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const engineRef = useRef<Engine | null>(null);
-  const [engineReady, setEngineReady] = useState(false);
-  const [activeBackend, setActiveBackend] = useState<'rapier' | 'havok'>('rapier');
-  const [verificationReport, setVerificationReport] = useState<VerificationSuiteReport | null>(null);
-  const [verificationRunning, setVerificationRunning] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [probeCount, setProbeCount] = useState(1);
-  const [fps, setFps] = useState(60);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const raycasterRef = useRef(new THREE.Raycaster());
+  const objectsRef = useRef<THREE.Mesh[]>([]);
+  const selectedRef = useRef<THREE.Mesh | null>(null);
+  const toolRef = useRef<ToolMode>('select');
+  const shapeRef = useRef<ShapeKind>('box');
+  const colorRef = useRef('#6587ff');
+  const brushSizeRef = useRef(18);
+  const drawingRef = useRef(false);
+  const [tool, setTool] = useState<ToolMode>('select');
+  const [shape, setShape] = useState<ShapeKind>('box');
+  const [color, setColor] = useState('#6587ff');
+  const [brushSize, setBrushSize] = useState(18);
+  const [selectedName, setSelectedName] = useState('Nothing selected');
+  const [objectCount, setObjectCount] = useState(0);
+  const [showGrid, setShowGrid] = useState(true);
+  const [showOutliner, setShowOutliner] = useState(true);
+  const [status, setStatus] = useState('Ready');
+
+  useEffect(() => { toolRef.current = tool; }, [tool]);
+  useEffect(() => { shapeRef.current = shape; }, [shape]);
+  useEffect(() => { colorRef.current = color; }, [color]);
+  useEffect(() => { brushSizeRef.current = brushSize; }, [brushSize]);
 
   useEffect(() => {
-    let isCancelled = false;
-    let localEngine: Engine | null = null;
-    let fpsFrameCount = 0;
-    let fpsLastTime = performance.now();
-    let fpsTimerId: number | null = null;
+    const host = hostRef.current;
+    if (!host) return;
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#20242c');
+    sceneRef.current = scene;
+    const camera = new THREE.PerspectiveCamera(48, 1, 0.1, 500);
+    camera.position.set(8, 7, 9);
+    camera.lookAt(0, 0, 0);
+    cameraRef.current = camera;
 
-    async function startEngine() {
-      const container = containerRef.current;
-      if (!container) return;
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.domElement.className = 'viewport-canvas';
+    host.appendChild(renderer.domElement);
+    rendererRef.current = renderer;
 
-      try {
-        setErrorMessage(null);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.target.set(0, 0.5, 0);
+    controls.minDistance = 2.5;
+    controls.maxDistance = 35;
+    controls.maxPolarAngle = Math.PI * 0.49;
+    controlsRef.current = controls;
 
-        // Instantiate live Engine with Rapier physics and studio environment
-        const engine = new Engine({
-          container,
-          physicsBackend: 'rapier',
-          preferredRenderBackend: 'webgl',
-          enableStudioEnvironment: false,
-          enableDefaultLights: true,
-          enableOrbitControls: true,
-          enableTheatreStudio: false,
-          havokWasmPath: '/wasm/HavokPhysics.wasm',
-        });
+    scene.add(new THREE.HemisphereLight(0xdce8ff, 0x34313b, 2.0));
+    const key = new THREE.DirectionalLight(0xffffff, 3.0);
+    key.position.set(5, 10, 6);
+    key.castShadow = true;
+    key.shadow.mapSize.set(1024, 1024);
+    scene.add(key);
+    const fill = new THREE.DirectionalLight(0x8ab8ff, 1.0);
+    fill.position.set(-6, 4, -4);
+    scene.add(fill);
 
-        // Keep a cleanup reference before awaiting initialization. If renderer,
-        // WASM, or physics startup fails, the partially-created engine is still disposed.
-        localEngine = engine;
-        await engine.initialize();
-        if (isCancelled) {
-          engine.dispose();
-          return;
-        }
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(200, 200),
+      new THREE.MeshStandardMaterial({ color: '#303640', roughness: 0.88, metalness: 0.05 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -0.035;
+    ground.receiveShadow = true;
+    ground.name = 'Stage';
+    scene.add(ground);
 
-        // Setup foundation ground plane with physics collider
-        const floorGeo = engine.geometryManager.createBox(16, 0.4, 16, [1, 1, 1], 'FoundationFloor');
-        const floorMat = engine.meshManager.createStandardMaterial({
-          color: 0x181e29,
-          roughness: 0.65,
-          metalness: 0.2,
-        });
-        const floorMesh = engine.meshManager.createMesh({
-          name: 'FoundationFloorMesh',
-          geometry: floorGeo,
-          material: floorMat,
-          position: [0, -0.2, 0],
-          castShadow: false,
-          receiveShadow: true,
-        });
-        engine.physicsWorld.bindObject(floorMesh, {
-          id: 'foundation_floor',
-          motionType: 'static',
-          collider: { type: 'box', halfExtents: [8, 0.2, 8] },
-        });
+    const grid = new THREE.GridHelper(40, 40, 0x687384, 0x414955);
+    grid.position.y = -0.02;
+    grid.name = 'Stage grid';
+    scene.add(grid);
 
-        // Add visual grid overlay for engineering precision
-        const grid = new THREE.GridHelper(16, 16, 0x3d4d68, 0x222a38);
-        grid.position.y = 0.005;
-        engine.sceneManager.scene.add(grid);
+    const axes = new THREE.AxesHelper(1.6);
+    axes.position.set(-4.5, 0.01, -4.5);
+    scene.add(axes);
 
-        // Setup primary metallic physics probe sphere
-        const sphereGeo = engine.geometryManager.createSphere(0.6, 32, 24, 'PrimaryProbe');
-        const sphereMat = engine.meshManager.createPhysicalMaterial({
-          color: 0x3b82f6,
-          roughness: 0.18,
-          metalness: 0.45,
-          clearcoat: 0.7,
-        });
-        const sphereMesh = engine.meshManager.createMesh({
-          name: 'PrimaryProbeMesh',
-          geometry: sphereGeo,
-          material: sphereMat,
-          position: [0, 4.5, 0],
-        });
-        engine.physicsWorld.bindObject(sphereMesh, {
-          id: 'primary_probe',
-          motionType: 'dynamic',
-          collider: { type: 'sphere', radius: 0.6 },
-          material: { friction: 0.4, restitution: 0.6 },
-        });
+    const resize = () => {
+      const w = Math.max(host.clientWidth, 1);
+      const h = Math.max(host.clientHeight, 1);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(host);
+    resize();
 
-        // Setup dynamic companion physics cube
-        const boxGeo = engine.geometryManager.createBox(0.9, 0.9, 0.9, [1, 1, 1], 'CubeProbe');
-        const boxMat = engine.meshManager.createPhysicalMaterial({
-          color: 0x10b981,
-          roughness: 0.25,
-          metalness: 0.3,
-        });
-        const boxMesh = engine.meshManager.createMesh({
-          name: 'CubeProbeMesh',
-          geometry: boxGeo,
-          material: boxMat,
-          position: [1.2, 6.2, 0.5],
-        });
-        engine.physicsWorld.bindObject(boxMesh, {
-          id: 'cube_probe_0',
-          motionType: 'dynamic',
-          collider: { type: 'box', halfExtents: [0.45, 0.45, 0.45] },
-          material: { friction: 0.5, restitution: 0.4 },
-        });
+    let frame = 0;
+    let active = true;
+    const render = () => {
+      if (!active) return;
+      frame = requestAnimationFrame(render);
+      controls.update();
+      renderer.render(scene, camera);
+    };
+    render();
 
-        // Start real-time engine runtime loop
-        engine.start();
+    const raycast = (event: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((event.clientX - rect.left) / rect.width) * 2 - 1,
+        -((event.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      const raycaster = raycasterRef.current;
+      raycaster.setFromCamera(ndc, camera);
+      return raycaster;
+    };
 
-        engineRef.current = engine;
-        window.__AETHERCORE_ENGINE__ = engine;
-
-        if (!isCancelled) {
-          setEngineReady(true);
-          setActiveBackend('rapier');
-        }
-
-        // FPS measurement loop
-        fpsTimerId = window.setInterval(() => {
-          const now = performance.now();
-          const elapsed = (now - fpsLastTime) / 1000;
-          if (elapsed > 0.5) {
-            const currentFps = Math.round(fpsFrameCount / elapsed);
-            setFps(Math.min(currentFps, 120));
-            fpsFrameCount = 0;
-            fpsLastTime = now;
-          }
-        }, 1000);
-
-        engine.runtime.on('frameRendered', () => {
-          fpsFrameCount++;
-        });
-
-      } catch (err) {
-        if (!isCancelled) {
-          console.error('[AetherCore] Engine boot failure:', err);
-          setErrorMessage(err instanceof Error ? err.message : String(err));
-        }
+    const makeShape = (kind: ShapeKind) => {
+      let geometry: THREE.BufferGeometry;
+      switch (kind) {
+        case 'sphere': geometry = new THREE.SphereGeometry(0.62, 40, 28); break;
+        case 'cylinder': geometry = new THREE.CylinderGeometry(0.52, 0.52, 1.15, 40); break;
+        case 'cone': geometry = new THREE.ConeGeometry(0.68, 1.3, 40); break;
+        case 'torus': geometry = new THREE.TorusGeometry(0.52, 0.2, 18, 56); break;
+        default: geometry = new THREE.BoxGeometry(1.15, 1.15, 1.15, 1, 1, 1);
       }
-    }
+      const material = new THREE.MeshStandardMaterial({ color: colorRef.current, roughness: 0.48, metalness: 0.08 });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.name = kind[0].toUpperCase() + kind.slice(1) + ' ' + (objectsRef.current.length + 1);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      return mesh;
+    };
 
-    void startEngine();
+    const paintAt = (mesh: THREE.Mesh, uv: THREE.Vector2, previous?: THREE.Vector2) => {
+      let canvas = mesh.userData.paintCanvas as HTMLCanvasElement | undefined;
+      let texture = mesh.userData.paintTexture as THREE.CanvasTexture | undefined;
+      if (!canvas || !texture) {
+        canvas = document.createElement('canvas');
+        canvas.width = 1024;
+        canvas.height = 1024;
+        texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        mat.color.set('#ffffff');
+        mat.map = texture;
+        mat.needsUpdate = true;
+        mesh.userData.paintCanvas = canvas;
+        mesh.userData.paintTexture = texture;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const x = uv.x * canvas.width;
+      const y = (1 - uv.y) * canvas.height;
+      const px = previous ? previous.x * canvas.width : x;
+      const py = previous ? (1 - previous.y) * canvas.height : y;
+      ctx.strokeStyle = colorRef.current;
+      ctx.fillStyle = colorRef.current;
+      ctx.lineWidth = brushSizeRef.current * 2.5;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, brushSizeRef.current * 1.25, 0, Math.PI * 2);
+      ctx.fill();
+      texture.needsUpdate = true;
+    };
+
+    let lastUv: THREE.Vector2 | undefined;
+    let paintingMesh: THREE.Mesh | null = null;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      const ray = raycast(event);
+      const hits = ray.intersectObjects(objectsRef.current, false);
+      const hit = hits[0];
+      if (toolRef.current === 'add') {
+        const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+        const point = new THREE.Vector3();
+        if (ray.ray.intersectPlane(plane, point)) {
+          const mesh = makeShape(shapeRef.current);
+          mesh.position.set(point.x, 0.7, point.z);
+          scene.add(mesh);
+          objectsRef.current.push(mesh);
+          selectedRef.current = mesh;
+          setSelectedName(mesh.name);
+          setObjectCount(objectsRef.current.length);
+          setStatus('Created ' + mesh.name);
+        }
+        return;
+      }
+      if (toolRef.current === 'brush') {
+        if (hit?.uv && hit.object instanceof THREE.Mesh) {
+          paintingMesh = hit.object;
+          drawingRef.current = true;
+          lastUv = hit.uv.clone();
+          paintAt(paintingMesh, hit.uv);
+          setSelectedName(paintingMesh.name);
+          selectedRef.current = paintingMesh;
+          controls.enabled = false;
+        }
+        return;
+      }
+      if (hit?.object instanceof THREE.Mesh) {
+        const mesh = hit.object;
+        selectedRef.current = mesh;
+        setSelectedName(mesh.name);
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        mat.color.set(colorRef.current);
+        mat.needsUpdate = true;
+        setStatus('Applied ' + colorRef.current.toUpperCase());
+      } else {
+        selectedRef.current = null;
+        setSelectedName('Nothing selected');
+      }
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      if (!drawingRef.current || !paintingMesh) return;
+      const ray = raycast(event);
+      const hit = ray.intersectObject(paintingMesh, false)[0];
+      if (hit?.uv) {
+        paintAt(paintingMesh, hit.uv, lastUv);
+        lastUv = hit.uv.clone();
+      }
+    };
+    const endPaint = () => {
+      drawingRef.current = false;
+      paintingMesh = null;
+      lastUv = undefined;
+      controls.enabled = true;
+    };
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', endPaint);
 
     return () => {
-      isCancelled = true;
-      if (fpsTimerId !== null) {
-        window.clearInterval(fpsTimerId);
-      }
-      if (localEngine && !localEngine.isDisposed()) {
-        localEngine.dispose();
-      }
-      engineRef.current = null;
+      active = false;
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', endPaint);
+      controls.dispose();
+      objectsRef.current.forEach((mesh) => {
+        mesh.geometry.dispose();
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        mat.map?.dispose();
+        mat.dispose();
+      });
+      objectsRef.current = [];
+      scene.traverse((item) => {
+        if (item instanceof THREE.Mesh && item !== ground) {
+          item.geometry.dispose();
+          const material = item.material;
+          if (Array.isArray(material)) material.forEach((m) => m.dispose());
+          else material.dispose();
+        }
+      });
+      renderer.dispose();
+      renderer.domElement.remove();
+      sceneRef.current = null;
+      cameraRef.current = null;
+      rendererRef.current = null;
     };
   }, []);
 
-  const runVerification = async () => {
-    if (verificationRunning) return;
-    setVerificationRunning(true);
-    try {
-      // Diagnostics are deliberately opt-in: running a second full engine during
-      // startup competes with the live viewport for CPU, memory, and GPU time.
-      const { runEngineVerificationSuite } = await import('./verification/EngineVerificationSuite');
-      window.runEngineVerificationSuite = runEngineVerificationSuite;
-      const report = await runEngineVerificationSuite({
-        container: null,
-        havokWasmPath: '/wasm/HavokPhysics.wasm',
-        enableTheatreStudio: false,
-      });
-      setVerificationReport(report);
-      window.__AETHERCORE_REPORT__ = report;
-    } catch (err) {
-      console.warn('[AetherCore] Verification warning:', err);
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setVerificationRunning(false);
-    }
+  const chooseTool = (next: ToolMode) => {
+    setTool(next);
+    setStatus(next === 'add' ? 'Choose a point on the stage to place the selected shape' : next === 'brush' ? 'Paint directly on an object surface' : 'Select an object or apply the active color');
   };
 
-  const spawnPhysicsProbe = () => {
-    const engine = engineRef.current;
-    if (!engine || !engine.isInitialized()) return;
-
-    try {
-      const idx = probeCount;
-      const isSphere = idx % 2 === 0;
-      const x = (Math.random() - 0.5) * 3;
-      const z = (Math.random() - 0.5) * 3;
-      const y = 5 + Math.random() * 2;
-
-      if (isSphere) {
-        const radius = 0.35 + Math.random() * 0.25;
-        const geo = engine.geometryManager.createSphere(radius, 24, 18, `DynamicSphere_${idx}`);
-        const mat = engine.meshManager.createPhysicalMaterial({
-          color: new THREE.Color().setHSL(Math.random(), 0.8, 0.55).getHex(),
-          roughness: 0.2,
-          metalness: 0.4,
-        });
-        const mesh = engine.meshManager.createMesh({
-          name: `ProbeMesh_${idx}`,
-          geometry: geo,
-          material: mat,
-          position: [x, y, z],
-        });
-        engine.physicsWorld.bindObject(mesh, {
-          id: `dyn_probe_${idx}`,
-          motionType: 'dynamic',
-          collider: { type: 'sphere', radius },
-          material: { friction: 0.4, restitution: 0.65 },
-        });
-      } else {
-        const h = 0.3 + Math.random() * 0.2;
-        const geo = engine.geometryManager.createBox(h * 2, h * 2, h * 2, [1, 1, 1], `DynamicBox_${idx}`);
-        const mat = engine.meshManager.createPhysicalMaterial({
-          color: new THREE.Color().setHSL(Math.random(), 0.8, 0.55).getHex(),
-          roughness: 0.3,
-          metalness: 0.2,
-        });
-        const mesh = engine.meshManager.createMesh({
-          name: `ProbeMesh_${idx}`,
-          geometry: geo,
-          material: mat,
-          position: [x, y, z],
-        });
-        engine.physicsWorld.bindObject(mesh, {
-          id: `dyn_probe_${idx}`,
-          motionType: 'dynamic',
-          collider: { type: 'box', halfExtents: [h, h, h] },
-          material: { friction: 0.5, restitution: 0.4 },
-        });
-      }
-
-      setProbeCount((c) => c + 1);
-    } catch (e) {
-      console.warn('[AetherCore] Probe spawn warning:', e);
-    }
+  const chooseColor = (next: string) => {
+    setColor(next);
+    colorRef.current = next;
+    setStatus('Active color: ' + next.toUpperCase());
   };
 
-  const handleSwitchPhysics = async (backend: 'rapier' | 'havok') => {
-    const engine = engineRef.current;
-    if (!engine || !engine.isInitialized() || activeBackend === backend) return;
-
-    try {
-      await engine.physicsWorld.switchBackend(backend, {
-        gravity: [0, -9.81, 0],
-        havokWasmPath: '/wasm/HavokPhysics.wasm',
-      });
-
-      // Re-bind ground
-      const floor = engine.sceneManager.scene.getObjectByName('FoundationFloorMesh');
-      if (floor) {
-        engine.physicsWorld.bindObject(floor, {
-          id: 'foundation_floor',
-          motionType: 'static',
-          collider: { type: 'box', halfExtents: [8, 0.2, 8] },
-        });
-      }
-
-      // Re-bind probe
-      const probe = engine.sceneManager.scene.getObjectByName('PrimaryProbeMesh');
-      if (probe) {
-        probe.position.set(0, 4.5, 0);
-        engine.physicsWorld.bindObject(probe, {
-          id: 'primary_probe',
-          motionType: 'dynamic',
-          collider: { type: 'sphere', radius: 0.6 },
-          material: { friction: 0.4, restitution: 0.6 },
-        });
-      }
-
-      setActiveBackend(backend);
-    } catch (err) {
-      console.error('[AetherCore] Physics backend switch error:', err);
-    }
+  const resetView = () => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+    camera.position.set(8, 7, 9);
+    controls.target.set(0, 0.5, 0);
+    controls.update();
   };
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#0a0d14] font-mono text-xs select-none">
-      {/* 3D Engine Surface Viewport */}
-      <div
-        ref={containerRef}
-        className="absolute inset-0 h-full w-full outline-none"
-        tabIndex={0}
-      />
-
-      {/* Error Banner */}
-      {errorMessage && (
-        <div className="absolute top-4 left-4 right-4 z-50 rounded bg-red-950/90 border border-red-500/50 p-4 text-red-200">
-          <div className="font-semibold text-sm mb-1">Engine Initialization Warning</div>
-          <div className="opacity-90">{errorMessage}</div>
-        </div>
-      )}
-
-      {/* Engineering Diagnostic HUD Overlay */}
-      <header className="absolute top-4 left-4 z-10 pointer-events-auto flex flex-col gap-2 max-w-sm rounded bg-[#101520]/80 backdrop-blur-md border border-white/10 p-3.5 text-zinc-300 shadow-2xl">
-        <div className="flex items-center justify-between pb-2 border-b border-white/10">
-          <div className="flex items-center gap-2">
-            <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-            <h1 className="font-semibold text-zinc-100 tracking-wide text-sm">
-              AetherCore 3D Engine
-            </h1>
-          </div>
-          <span className="text-[10px] uppercase tracking-wider text-zinc-400 bg-white/5 px-1.5 py-0.5 rounded">
-            Phase 1
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-x-3 gap-y-1 py-1 text-[11px]">
-          <span className="text-zinc-500">Render Pipeline</span>
-          <span className="text-zinc-200 font-medium">Three.js WebGL</span>
-
-          <span className="text-zinc-500">Frame Rate</span>
-          <span className="text-emerald-400 font-medium">{fps} FPS</span>
-
-          <span className="text-zinc-500">Physics Engine</span>
-          <span className="text-sky-400 font-medium capitalize">{activeBackend} 3D (WASM)</span>
-
-          <span className="text-zinc-500">Timestep Mode</span>
-          <span className="text-zinc-200 font-medium">Fixed 60 Hz</span>
-
-          <span className="text-zinc-500">Physics Bodies</span>
-          <span className="text-zinc-200 font-medium">{probeCount + 1} active</span>
-
-          <span className="text-zinc-500">Animation System</span>
-          <span className="text-zinc-200 font-medium">Mixer + Theatre Core</span>
-        </div>
-
-        {/* Verification Status */}
-        <div className="pt-2 border-t border-white/10">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="text-zinc-500">Architecture Suite</span>
-            {verificationRunning ? (
-              <span className="text-amber-400 animate-pulse">Running 12 Checks...</span>
-            ) : verificationReport?.passed ? (
-              <span className="text-emerald-400 font-medium">
-                12/12 Checks Verified
-              </span>
-            ) : verificationReport ? (
-              <span className="text-zinc-400">Not all checks passed</span>
-            ) : (
-              <span className="text-zinc-400">Not run</span>
-            )}
-          </div>
-        </div>
-
-        {/* Diagnostics are opt-in to keep startup lightweight. */}
-        <div className="pt-2 border-t border-white/10">
-          <button
-            type="button"
-            onClick={runVerification}
-            disabled={verificationRunning || !engineReady}
-            className="w-full bg-white/10 hover:bg-white/15 disabled:opacity-40 text-zinc-200 rounded px-2.5 py-1.5 transition text-[11px]"
-          >
-            {verificationRunning ? 'Running diagnostics…' : 'Run diagnostics'}
-          </button>
-        </div>
-
-        {/* Real-Time Physics Test Controls */}
-        <div className="pt-2 border-t border-white/10 flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={spawnPhysicsProbe}
-            disabled={!engineReady}
-            className="flex-1 bg-blue-600/80 hover:bg-blue-600 disabled:opacity-40 text-white rounded px-2.5 py-1.5 transition text-[11px] font-medium"
-          >
-            + Drop Body
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleSwitchPhysics(activeBackend === 'rapier' ? 'havok' : 'rapier')}
-            disabled={!engineReady}
-            className="bg-white/10 hover:bg-white/15 disabled:opacity-40 text-zinc-200 rounded px-2.5 py-1.5 transition text-[11px]"
-          >
-            Switch to {activeBackend === 'rapier' ? 'Havok' : 'Rapier'}
-          </button>
-        </div>
+    <main className="editor-shell">
+      <header className="topbar">
+        <div className="brand"><span className="brand-mark">◈</span><span>BLENDER<span className="brand-light">WEB</span></span><small>3D CREATOR</small></div>
+        <nav className="top-menu"><button>File</button><button>Edit</button><button>Render</button><button>Window</button><button>Help</button></nav>
+        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={resetView}>Frame stage</button></div>
       </header>
 
-      {/* Orbit Controls Guidance */}
-      <footer className="absolute bottom-4 left-4 z-10 pointer-events-none text-[11px] text-zinc-400/80 bg-black/40 backdrop-blur-sm px-2.5 py-1 rounded border border-white/5">
-        Rotate: Left Drag • Pan: Right Drag • Zoom: Wheel
-      </footer>
-    </div>
+      <section className="workspace">
+        <aside className="left-panel">
+          <div className="panel-heading">TOOLS <span>01</span></div>
+          <button className={'tool-button ' + (tool === 'select' ? 'active' : '')} onClick={() => chooseTool('select')}><b>↖</b><span>Select</span><kbd>Q</kbd></button>
+          <button className={'tool-button ' + (tool === 'add' ? 'active' : '')} onClick={() => chooseTool('add')}><b>＋</b><span>Place shape</span><kbd>A</kbd></button>
+          <button className={'tool-button ' + (tool === 'brush' ? 'active' : '')} onClick={() => chooseTool('brush')}><b>✎</b><span>Paint brush</span><kbd>B</kbd></button>
+          <div className="panel-divider" />
+          <div className="panel-heading">PRIMITIVES <span>02</span></div>
+          <div className="shape-grid">
+            {SHAPES.map((item) => <button key={item.id} className={'shape-button ' + (shape === item.id ? 'chosen' : '')} onClick={() => { setShape(item.id); shapeRef.current = item.id; chooseTool('add'); }}><strong>{item.icon}</strong><span>{item.label}</span></button>)}
+          </div>
+          <div className="panel-divider" />
+          <div className="panel-heading">BRUSH <span>03</span></div>
+          <label className="control-label">Size <strong>{brushSize}px</strong></label>
+          <input className="range-control" type="range" min="2" max="64" value={brushSize} onChange={(e) => { const v = Number(e.target.value); setBrushSize(v); brushSizeRef.current = v; }} />
+          <div className="brush-preview"><span style={{ width: brushSize, height: brushSize, background: color }} /></div>
+          <p className="panel-hint">Choose Paint brush, then drag across a mesh surface.</p>
+        </aside>
+
+        <section className="stage-area">
+          <div className="stage-toolbar"><div><span className="stage-dot" /> <b>3D STAGE</b><span className="stage-sub">Perspective</span></div><div className="stage-controls"><button onClick={() => setShowGrid((v) => !v)} className={showGrid ? 'control-active' : ''}>▦ Grid</button><button onClick={resetView}>⌖ Focus</button><span className="stage-divider" /><span>XYZ</span></div></div>
+          <div className="viewport-wrap" ref={hostRef} style={{ backgroundImage: showGrid ? undefined : 'none' }}>
+            {!showGrid && <div className="grid-off" />}
+            {tool === 'add' && <div className="viewport-tip">＋ Click the stage to place a {shape}</div>}
+            {tool === 'brush' && <div className="viewport-tip">✎ Drag on an object to paint</div>}
+            <div className="axis-widget"><span className="axis-x">X</span><span className="axis-y">Y</span><span className="axis-z">Z</span></div>
+          </div>
+          <div className="stage-footer"><span>{status}</span><span>{objectCount} object{objectCount === 1 ? '' : 's'}</span><span>Orbit: drag · Zoom: wheel · Pan: right drag</span></div>
+        </section>
+
+        <aside className="right-panel">
+          <div className="panel-heading">SCENE OUTLINER <span>{objectCount}</span></div>
+          <div className="outliner-row"><span>▾</span><span className="collection-icon">▰</span><b>Scene Collection</b></div>
+          <div className="outliner-row nested"><span>◉</span><span className="object-icon">▱</span><span>Stage</span></div>
+          {objectsRef.current.map((mesh) => <div className={'outliner-row nested ' + (selectedName === mesh.name ? 'selected-row' : '')} key={mesh.uuid}><span>◉</span><span className="object-icon">◇</span><span>{mesh.name}</span></div>)}
+          <div className="panel-divider" />
+          <div className="panel-heading">COLOR & MATERIAL <span>04</span></div>
+          <label className="control-label">Active color</label>
+          <div className="color-current"><input type="color" value={color} onChange={(e) => chooseColor(e.target.value)} /><span>{color.toUpperCase()}</span></div>
+          <div className="palette-grid">{PALETTE.map((swatch) => <button key={swatch} aria-label={'Choose ' + swatch} title={swatch} className={color.toLowerCase() === swatch ? 'swatch selected-swatch' : 'swatch'} style={{ background: swatch }} onClick={() => chooseColor(swatch)} />)}</div>
+          <div className="panel-divider" />
+          <div className="panel-heading">SELECTION <span>05</span></div>
+          <div className="selection-card"><span className="selection-glyph">◇</span><div><b>{selectedName}</b><small>{selectedName === 'Nothing selected' ? 'Click an object in the stage' : 'Mesh object · editable'}</small></div></div>
+          <p className="panel-hint">Select tool: click an object to apply the active color. Brush tool: paint strokes onto its surface.</p>
+        </aside>
+      </section>
+      <footer className="statusbar"><span><i className="status-live" /> READY</span><span>BLENDER-WEB · INTERACTIVE 3D STAGE</span><span>Three.js · WebGL</span></footer>
+    </main>
   );
 }
