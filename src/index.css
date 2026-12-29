@@ -615,3 +615,30 @@ input,select,textarea{font-size:inherit}
   .axis-widget{right:9px;bottom:9px;transform:scale(.82);transform-origin:bottom right}
   .statusbar{padding-left:7px;padding-right:7px;font-size:8px}
 }
+
+
+/* Inspector drawer keeps object properties reachable on phones and tablets. */
+.mobile-inspector-toggle{display:none}
+@media(max-width:850px){
+  .workspace{position:relative;overflow:hidden}
+  .mobile-inspector-toggle{display:inline-flex!important;align-items:center;justify-content:center;border:1px solid #8c674c!important;background:#44352d!important;color:#ffd0a8!important}
+  .right-panel{
+    display:block!important;
+    position:absolute;
+    z-index:8;
+    top:0;
+    right:0;
+    bottom:0;
+    width:min(330px,88vw);
+    max-width:88vw;
+    border-left:1px solid #566171;
+    box-shadow:-14px 0 36px #0008;
+    transform:translateX(105%);
+    transition:transform .22s ease;
+    overscroll-behavior:contain;
+  }
+  .right-panel.inspector-open{transform:translateX(0)}
+}
+@media(prefers-reduced-motion:reduce){
+  .right-panel{transition:none}
+}
