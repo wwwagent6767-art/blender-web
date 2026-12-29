@@ -23,6 +23,14 @@ function hsvToHex(h: number, s: number, v: number): string {
   return '#' + [f(5), f(3), f(1)].map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
 }
 
+function subdivideMeshGeometry(source: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geometry=source.toNonIndexed(); const p=geometry.getAttribute('position'); const uv=geometry.getAttribute('uv'); const positions:number[]=[]; const uvs:number[]=[];
+  const v=(a:THREE.BufferAttribute,i:number)=>[a.getX(i),a.getY(i),a.getZ(i)];
+  const mid=(a:number[],b:number[])=>a.map((x,i)=>(x+b[i])*0.5);
+  for(let i=0;i<p.count;i+=3){const a=v(p,i),b=v(p,i+1),c=v(p,i+2),ab=mid(a,b),bc=mid(b,c),ca=mid(c,a);for(const t of [[a,ab,ca],[ab,b,bc],[ca,bc,c],[ab,bc,ca]])t.forEach(q=>positions.push(...q));if(uv){const ua=[uv.getX(i),uv.getY(i)],ub=[uv.getX(i+1),uv.getY(i+1)],uc=[uv.getX(i+2),uv.getY(i+2)],uab=mid(ua,ub),ubc=mid(ub,uc),uca=mid(uc,ua);for(const t of [[ua,uab,uca],[uab,ub,ubc],[uca,ubc,uc],[uab,ubc,uca]])t.forEach(q=>uvs.push(q[0],q[1]));}}
+  const out=new THREE.BufferGeometry();out.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));if(uvs.length)out.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));out.computeVertexNormals();out.computeBoundingBox();out.computeBoundingSphere();geometry.dispose();return out;
+}
+
 export default function App() {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -55,6 +63,10 @@ export default function App() {
   const [applyTextMode, setApplyTextMode] = useState(false);
   const textBoundsRef = useRef<THREE.BoxHelper | null>(null);
   const [mergePrompt, setMergePrompt] = useState<{ first: string; second: string } | null>(null);
+  const [meshTabAvailable,setMeshTabAvailable]=useState(false);
+  const [showMeshTab,setShowMeshTab]=useState(false);
+  const [meshEditActive,setMeshEditActive]=useState(false);
+  const meshEditBackupRef=useRef<{mesh:THREE.Mesh;geometry:THREE.BufferGeometry;material:THREE.Material|THREE.Material[]}|null>(null);
   const [tool, setTool] = useState<ToolMode>('select');
   const [shape, setShape] = useState<ShapeKind>('box');
   const [color, setColor] = useState('#6587ff');
@@ -418,7 +430,7 @@ export default function App() {
       }
       if (!accumulated) throw new Error('No valid mesh inputs');
       resultMesh = new THREE.Mesh(accumulated.geometry, accumulated.material);
-      resultMesh.name = 'Boolean Union';
+      resultMesh.name = 'Boolean Union'; resultMesh.userData.isMergedMesh=true; resultMesh.userData.collisionEnabled=true;
       resultMesh.castShadow = true; resultMesh.receiveShadow = true;
       resultMesh.position.copy(accumulated.position);
       resultMesh.quaternion.copy(accumulated.quaternion);
@@ -437,13 +449,22 @@ export default function App() {
       const size = bounds.getSize(new THREE.Vector3());
       const mat = resultMesh.material as THREE.MeshStandardMaterial;
       setInspector({ length: Number(size.x.toFixed(3)), breadth: Number(size.z.toFixed(3)), height: Number(size.y.toFixed(3)), opacity: mat.opacity, color: '#' + mat.color.getHexString() });
-      setObjectCount(objectsRef.current.length);
-      setStatus('Boolean Union complete: overlapping solids fused into one mesh');
+      setObjectCount(objectsRef.current.length); setMeshTabAvailable(true); setShowMeshTab(true); setMeshEditActive(false);
+      setStatus('Boolean Union complete: merged mesh workspace is ready');
     } catch (error) {
       if (resultMesh) { resultMesh.geometry.dispose(); }
       setStatus('Boolean Union failed: ' + (error instanceof Error ? error.message : 'unsupported geometry'));
     }
   };
+
+  const beginMeshEdit=()=>{const mesh=selectedRef.current;if(!mesh?.userData.isMergedMesh){setStatus('Select a Boolean Union result to edit its mesh');return;}if(meshEditBackupRef.current)return;const material=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();meshEditBackupRef.current={mesh,geometry:mesh.geometry.clone(),material};const ghost=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();(Array.isArray(ghost)?ghost:[ghost]).forEach(m=>{m.transparent=true;m.opacity=0.42;m.wireframe=true;m.depthWrite=false;});const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=ghost;mesh.userData.meshEditActive=true;mesh.userData.collisionEnabled=false;setMeshEditActive(true);setStatus('Mesh edit active. Collision flag paused; this viewport has no live physics simulation yet.');};
+  const finishMeshEdit=(accept:boolean)=>{const backup=meshEditBackupRef.current;if(!backup)return;const mesh=backup.mesh;if(!accept){mesh.geometry.dispose();mesh.geometry=backup.geometry;}else{backup.geometry.dispose();mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();}const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=backup.material;mesh.userData.meshEditActive=false;mesh.userData.collisionEnabled=true;meshEditBackupRef.current=null;setMeshEditActive(false);setStatus(accept?'Mesh changes applied. Solid display restored.':'Mesh changes cancelled and original geometry restored.');};
+  const replaceEditedGeometry=(next:THREE.BufferGeometry)=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh||!meshEditActive){next.dispose();return;}mesh.geometry.dispose();mesh.geometry=next;mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();};
+  const subdivideSelectedMesh=()=>{const mesh=meshEditBackupRef.current?.mesh;if(mesh){replaceEditedGeometry(subdivideMeshGeometry(mesh.geometry));setStatus('Subdivide complete: each triangle split into four.');}};
+  const weldSelectedMesh=()=>{const mesh=meshEditBackupRef.current?.mesh;if(mesh){const next=BufferGeometryUtils.mergeVertices(mesh.geometry,0.0001);next.computeVertexNormals();replaceEditedGeometry(next);setStatus('Duplicate vertices welded.');}};
+  const recalcMeshNormals=(flat:boolean)=>{const mesh=meshEditBackupRef.current?.mesh;if(mesh){const next=flat?mesh.geometry.toNonIndexed():BufferGeometryUtils.mergeVertices(mesh.geometry,0.0001);next.computeVertexNormals();replaceEditedGeometry(next);setStatus(flat?'Flat normals recalculated.':'Smooth normals recalculated.');}};
+  const inflateMesh=(amount:number)=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh)return;const next=mesh.geometry.clone();next.computeVertexNormals();const p=next.getAttribute('position'),n=next.getAttribute('normal');for(let i=0;i<p.count;i++)p.setXYZ(i,p.getX(i)+n.getX(i)*amount,p.getY(i)+n.getY(i)*amount,p.getZ(i)+n.getZ(i)*amount);p.needsUpdate=true;next.computeVertexNormals();replaceEditedGeometry(next);setStatus(amount>0?'Inflated mesh along vertex normals.':'Deflated mesh along vertex normals.');};
+  const centerMeshOrigin=()=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh)return;mesh.geometry.computeBoundingBox();const center=mesh.geometry.boundingBox?.getCenter(new THREE.Vector3());if(!center)return;mesh.geometry.translate(-center.x,-center.y,-center.z);mesh.position.add(center.multiply(mesh.scale).applyQuaternion(mesh.quaternion));mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();setPosition({x:mesh.position.x,y:mesh.position.y,z:mesh.position.z});setStatus('Origin centered without moving the visible mesh.');};
 
   const updateTextStyle = (patch: Partial<typeof textStyle>) => { const next = { ...textStyle, ...patch }; setTextStyle(next); textStyleRef.current = next; const mesh = selectedRef.current; if (mesh?.userData.isText) { const canvas = mesh.userData.textCanvas as HTMLCanvasElement; const ctx = canvas.getContext('2d'); if (ctx) { ctx.clearRect(0,0,canvas.width,canvas.height); ctx.globalAlpha=next.opacity; ctx.fillStyle=next.color; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.font=`${next.italic?'italic ':''}${next.bold?'700 ':'400 '}${next.fontSize}px ${next.fontFamily}`; ctx.fillText((mesh.userData.textValue as string)||textValueRef.current,512,128,960); if(next.underline)ctx.fillRect(80,190,864,5); } (mesh.userData.textTexture as THREE.CanvasTexture).needsUpdate=true; } };
 
@@ -522,7 +543,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><span className="brand-mark">◈</span><span>BLENDER<span className="brand-light">WEB</span></span><small>3D CREATOR</small></div>
         <nav className="top-menu"><button>File</button><button>Edit</button><button>Render</button><button>Window</button><button>Help</button></nav>
-        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={openAnimationTools}>Animation</button><button className="top-button" onClick={mergeObjects}>Boolean Union</button><button className="top-button primary-action" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
+        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={openAnimationTools}>Animation</button><button className="top-button" onClick={mergeObjects}>Boolean Union</button>{meshTabAvailable && <button className={showMeshTab?'top-button mesh-tab-active':'top-button'} onClick={()=>setShowMeshTab(v=>!v)}>Mesh</button>}<button className="top-button primary-action" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
       </header>
 
       <section className="workspace">
@@ -564,6 +585,7 @@ export default function App() {
         </section>
 
         <aside className="right-panel">
+          {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:'Select the merged result in the Outliner'}</div>{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
           <div className="panel-heading">SCENE OUTLINER <span>{objectCount}</span></div>
           <div className="outliner-row"><span>▾</span><span className="collection-icon">▰</span><b>Scene Collection</b></div>
           <div className="outliner-row nested"><span>◉</span><span className="object-icon">▱</span><span>Stage</span></div>
