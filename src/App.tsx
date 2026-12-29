@@ -1,16 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Engine } from './core/Engine';
-import {
-  runEngineVerificationSuite,
-  type VerificationSuiteReport,
-} from './verification/EngineVerificationSuite';
+import type { VerificationSuiteReport } from './verification/EngineVerificationSuite';
 
 declare global {
   interface Window {
     __AETHERCORE_REPORT__?: VerificationSuiteReport;
     __AETHERCORE_ENGINE__?: Engine;
-    runEngineVerificationSuite?: typeof runEngineVerificationSuite;
+    runEngineVerificationSuite?: typeof import('./verification/EngineVerificationSuite').runEngineVerificationSuite;
   }
 }
 
@@ -132,7 +129,6 @@ export default function App() {
 
         engineRef.current = engine;
         window.__AETHERCORE_ENGINE__ = engine;
-        window.runEngineVerificationSuite = runEngineVerificationSuite;
 
         if (!isCancelled) {
           setEngineReady(true);
@@ -183,6 +179,8 @@ export default function App() {
     try {
       // Diagnostics are deliberately opt-in: running a second full engine during
       // startup competes with the live viewport for CPU, memory, and GPU time.
+      const { runEngineVerificationSuite } = await import('./verification/EngineVerificationSuite');
+      window.runEngineVerificationSuite = runEngineVerificationSuite;
       const report = await runEngineVerificationSuite({
         container: null,
         havokWasmPath: '/wasm/HavokPhysics.wasm',
