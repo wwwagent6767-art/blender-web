@@ -435,6 +435,16 @@ export default function App() {
     }
   };
 
+  const openAnimationTools = async () => {
+    try {
+      const { openTheatreStudio } = await import('./animation/theatre');
+      await openTheatreStudio();
+      setStatus('Theatre.js animation workspace opened');
+    } catch (error) {
+      setStatus('Animation workspace unavailable: ' + (error instanceof Error ? error.message : 'unknown error'));
+    }
+  };
+
   const exportGLB = async () => {
     if (!objectsRef.current.length) { setStatus('Add an object before exporting'); return; }
     try {
@@ -469,7 +479,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><span className="brand-mark">◈</span><span>BLENDER<span className="brand-light">WEB</span></span><small>3D CREATOR</small></div>
         <nav className="top-menu"><button>File</button><button>Edit</button><button>Render</button><button>Window</button><button>Help</button></nav>
-        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={mergeObjects}>Boolean Union</button><button className="top-button" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
+        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={openAnimationTools}>Animation</button><button className="top-button" onClick={mergeObjects}>Boolean Union</button><button className="top-button primary-action" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
       </header>
 
       <section className="workspace">
