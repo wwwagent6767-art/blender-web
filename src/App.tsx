@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ADDITION, Brush, Evaluator } from 'three-bvh-csg';
 
@@ -15,8 +16,6 @@ const SHAPES: { id: ShapeKind; label: string; icon: string }[] = [
   { id: 'torus', label: 'Torus', icon: '◎' },
   { id: 'sun', label: 'Sun', icon: '☼' },
 ];
-
-const PALETTE = ['#ffffff','#c0c0c0','#808080','#000000','#ff0000','#800000','#ffff00','#808000','#00ff00','#008000','#00ffff','#008080','#0000ff','#000080','#ff00ff','#800080','#ff8c00','#ffd700','#7cfc00','#20b2aa','#1e90ff','#9370db','#ff69b4','#8b4513'];
 
 function hsvToHex(h: number, s: number, v: number): string {
   const f = (n: number) => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
@@ -72,6 +71,7 @@ export default function App() {
   const [shape, setShape] = useState<ShapeKind>('box');
   const [color, setColor] = useState('#6587ff');
   const [hue, setHue] = useState(220);
+  const [showColorPicker, setShowColorPicker] = useState(false);
   const [brushSize, setBrushSize] = useState(18);
   const [brushOpacity, setBrushOpacity] = useState(1);
   const [brushHardness, setBrushHardness] = useState(0.82);
@@ -331,7 +331,106 @@ export default function App() {
         }
         return;
       }
-      if (applyTextRef.current && hit?.object instanceof THREE.Mesh && !hit.object.userData.isText) { const target=hit.object as THREE.Mesh;const style=textStyleRef.current;const value=textValueRef.current||'Text';const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=512;const ctx=canvas.getContext('2d');if(ctx){ctx.clearRect(0,0,1024,512);ctx.globalAlpha=style.opacity;ctx.fillStyle=style.color;ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=`${style.italic?'italic ':''}${style.bold?'700 ':'400 '}${style.fontSize}px ${style.fontFamily}`;ctx.fillText(value,512,256,980);if(style.underline)ctx.fillRect(100,390,824,5);}const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;const materials=Array.isArray(target.material)?target.material.map(()=>new THREE.MeshBasicMaterial({map:texture,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,side:THREE.DoubleSide})):new THREE.MeshBasicMaterial({map:texture,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,side:THREE.DoubleSide});if(Array.isArray(materials)&&target.geometry.type==='BoxGeometry'){[2,3].forEach(i=>{(materials[i] as THREE.MeshBasicMaterial).map=null;});}const overlay=new THREE.Mesh(target.geometry.clone(),materials as THREE.Material|THREE.Material[]);overlay.name='__applied_text';overlay.userData.textTexture=texture;target.add(overlay);target.userData.appliedText=overlay;applyTextRef.current=false;setApplyTextMode(false);setStatus('Text projected using target UV coordinates');return;}
+      if (applyTextRef.current && hit?.object instanceof THREE.Mesh && !hit.object.userData.isText) {
+        const target = hit.object as THREE.Mesh;
+        const style = textStyleRef.current;
+        const value = (textValueRef.current || 'Text').trim();
+        const makeCanvas = (chunk: string, fontSize = style.fontSize) => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 1024; canvas.height = 512;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return null;
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.globalAlpha = style.opacity;
+          ctx.fillStyle = style.color;
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.font = `${style.italic ? 'italic ' : ''}${style.bold ? '700 ' : '400 '}${fontSize}px ${style.fontFamily}`;
+          ctx.fillText(chunk, 512, 256, 960);
+          if (style.underline) ctx.fillRect(100, 390, 824, 5);
+          return canvas;
+        };
+        const splitToFaces = (ctx: CanvasRenderingContext2D, text: string, limit: number, maxFaces: number) => {
+          const words = text.split(/\\s+/).filter(Boolean);
+          const chunks: string[] = [];
+          let current = '';
+          const pushWord = (word: string) => {
+            const candidate = current ? current + ' ' + word : word;
+            if (ctx.measureText(candidate).width <= limit) { current = candidate; return; }
+            if (current) { chunks.push(current); current = ''; }
+            if (ctx.measureText(word).width <= limit) { current = word; return; }
+            let fragment = '';
+            for (const character of word) {
+              if (fragment && ctx.measureText(fragment + character).width > limit) { chunks.push(fragment); fragment = character; }
+              else fragment += character;
+            }
+            current = fragment;
+          };
+          words.forEach(pushWord);
+          if (current) chunks.push(current);
+          if (chunks.length <= maxFaces) return chunks;
+          return chunks.slice(0, maxFaces - 1).concat(chunks.slice(maxFaces - 1).join(' '));
+        };
+        target.updateMatrixWorld(true);
+        let appliedFaces = 1;
+        if (target.geometry.type === 'BoxGeometry' && Array.isArray(target.material)) {
+          const measureCanvas = document.createElement('canvas');
+          const measure = measureCanvas.getContext('2d');
+          if (measure) {
+            measure.font = `${style.italic ? 'italic ' : ''}${style.bold ? '700 ' : '400 '}${style.fontSize}px ${style.fontFamily}`;
+            let chunks = splitToFaces(measure, value, 940, 4);
+            if (chunks.length > 4 || measure.measureText(value).width > 3760) {
+              const scaledSize = Math.max(12, style.fontSize * 3760 / Math.max(measure.measureText(value).width, 3760));
+              measure.font = `${style.italic ? 'italic ' : ''}${style.bold ? '700 ' : '400 '}${scaledSize}px ${style.fontFamily}`;
+              chunks = splitToFaces(measure, value, 940, 4);
+            }
+            const ring = [4, 0, 5, 1];
+            const clickedFace = hit.face?.materialIndex ?? 4;
+            const start = Math.max(0, ring.indexOf(clickedFace));
+            const faceOrder = ring.slice(start).concat(ring.slice(0, start));
+            const faceMaterials: THREE.Material[] = Array.from({ length: 6 }, () => new THREE.MeshBasicMaterial({ visible: false, transparent: true, opacity: 0, depthWrite: false }));
+            chunks.slice(0, 4).forEach((chunk, index) => {
+              const canvas = makeCanvas(chunk, measure.font.match(/([0-9.]+)px/) ? Number(measure.font.match(/([0-9.]+)px/)![1]) : style.fontSize);
+              if (!canvas) return;
+              const texture = new THREE.CanvasTexture(canvas);
+              texture.colorSpace = THREE.SRGBColorSpace;
+              texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+              faceMaterials[faceOrder[index]] = new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, side: THREE.DoubleSide });
+              target.userData.appliedTextTextures = [...(target.userData.appliedTextTextures || []), texture];
+            });
+            appliedFaces = Math.min(chunks.length, 4);
+            const overlay = new THREE.Mesh(target.geometry.clone(), faceMaterials);
+            overlay.name = '__applied_text';
+            overlay.userData.textFaceIndices = faceOrder.slice(0, appliedFaces);
+            target.add(overlay);
+            target.userData.appliedText = overlay;
+          }
+        } else {
+          const canvas = makeCanvas(value);
+          if (canvas) {
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.colorSpace = THREE.SRGBColorSpace;
+            const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, side: THREE.DoubleSide });
+            const normal = hit.face?.normal ? hit.face.normal.clone().transformDirection(target.matrixWorld).normalize() : new THREE.Vector3(0, 0, 1);
+            const orientation = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal));
+            const bounds = new THREE.Box3().setFromObject(target);
+            const size = bounds.getSize(new THREE.Vector3());
+            const width = Math.max(0.25, Math.min(3.5, Math.max(size.x, size.y, size.z) * 0.82));
+            const geometry = new DecalGeometry(target, hit.point, orientation, new THREE.Vector3(width, Math.max(0.2, width * 0.5), Math.max(0.08, width * 0.08)));
+            geometry.applyMatrix4(new THREE.Matrix4().copy(target.matrixWorld).invert());
+            const overlay = new THREE.Mesh(geometry, material);
+            overlay.name = '__applied_text';
+            target.add(overlay);
+            target.userData.appliedText = overlay;
+            target.userData.appliedTextTextures = [texture];
+          }
+        }
+        applyTextRef.current = false;
+        setApplyTextMode(false);
+        setStatus(target.geometry.type === 'BoxGeometry'
+          ? `Text applied across ${appliedFaces} side face${appliedFaces === 1 ? '' : 's'}; top and bottom remain untouched.`
+          : 'Text applied to the clicked surface only.');
+        return;
+      }
       if (hit?.object instanceof THREE.Mesh) {
         const mesh = hit.object;
         setIsTextSelected(Boolean(mesh.userData.isText));setPosition({x:mesh.position.x,y:mesh.position.y,z:mesh.position.z});
@@ -519,16 +618,6 @@ export default function App() {
     }
   };
 
-  const openAnimationTools = async () => {
-    try {
-      const { openTheatreStudio } = await import('./animation/theatre');
-      await openTheatreStudio();
-      setStatus('Theatre.js animation workspace opened');
-    } catch (error) {
-      setStatus('Animation workspace unavailable: ' + (error instanceof Error ? error.message : 'unknown error'));
-    }
-  };
-
   const exportGLB = async () => {
     if (!objectsRef.current.length) { setStatus('Add an object before exporting'); return; }
     try {
@@ -563,7 +652,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><span className="brand-mark">◈</span><span>BLENDER<span className="brand-light">WEB</span></span><small>3D CREATOR</small></div>
         <nav className="top-menu"><button>File</button><button>Edit</button><button>Render</button><button>Window</button><button>Help</button></nav>
-        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={openAnimationTools}>Animation</button><button className="top-button" onClick={mergeObjects}>Boolean Union</button>{meshTabAvailable && <button className={showMeshTab?'top-button mesh-tab-active':'top-button'} onClick={()=>setShowMeshTab(v=>!v)}>Mesh</button>}<button className="top-button primary-action" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
+        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={mergeObjects}>Boolean Union</button>{meshTabAvailable && <button className={showMeshTab?'top-button mesh-tab-active':'top-button'} onClick={()=>setShowMeshTab(v=>!v)}>Mesh</button>}<button className="top-button primary-action" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
       </header>
 
       <section className="workspace">
@@ -616,9 +705,14 @@ export default function App() {
           <p className="panel-hint">Combine primitives for simple low-poly models, such as a sun.</p>
           <div className="panel-divider" />
           <div className="panel-heading">COLOR & MATERIAL <span>05</span></div>
-          <label className="control-label">Active color</label>
-          <div className="color-current"><input type="color" value={color} onChange={(e) => chooseColor(e.target.value)} /><span>{color.toUpperCase()}</span></div>
-          <div className="paint-picker"><button className="color-field" aria-label="Choose saturation and brightness" style={{ background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${hue},100%,50%))` }} onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)); const value = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)); chooseColor(hsvToHex(hue, saturation, value)); }} /><label className="hue-row">Hue<input aria-label="Hue" type="range" min="0" max="360" value={hue} onChange={(event) => { const next = Number(event.target.value); setHue(next); chooseColor(hsvToHex(next, 1, 1)); }} /></label><div className="palette-grid">{PALETTE.map((swatch) => <button key={swatch} aria-label={'Choose ' + swatch} title={swatch} className={color.toLowerCase() === swatch ? 'swatch selected-swatch' : 'swatch'} style={{ background: swatch }} onClick={() => chooseColor(swatch)} />)}</div></div>
+          <div className="panel-heading">ACTIVE MATERIAL COLOR</div>
+          <div className="color-current"><span className="color-current-chip" style={{ background: color }} /><span>{color.toUpperCase()}</span><button className="choose-color-trigger" aria-expanded={showColorPicker} onClick={() => setShowColorPicker(v => !v)}>{showColorPicker ? 'Close' : 'Choose Color'}</button></div>
+          {showColorPicker && <div className="paint-picker color-picker-popover">
+            <div className="color-picker-head"><span>COLOR PICKER</span><input aria-label="Precise color selection" type="color" value={color} onChange={e => chooseColor(e.target.value)} /></div>
+            <button type="button" className="color-field" aria-label="Choose saturation and brightness" style={{ background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${hue},100%,50%))` }} onPointerDown={event => { const rect = event.currentTarget.getBoundingClientRect(); const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)); const value = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)); chooseColor(hsvToHex(hue, saturation, value)); }} />
+            <label className="hue-row">HUE <input aria-label="Hue" type="range" min="0" max="360" value={hue} onChange={event => { const next = Number(event.target.value); setHue(next); chooseColor(hsvToHex(next, 1, 1)); }} /></label>
+            <div className="color-picker-foot"><span>Selected color</span><code>{color.toUpperCase()}</code></div>
+          </div>}
           <div className="panel-divider" />
           <div className="panel-heading">PROPERTY INSPECTOR <span>06</span></div>
           {selectedRef.current ? <div className="property-inspector">
