@@ -37,12 +37,18 @@ export default function App() {
   const shapeRef = useRef<ShapeKind>('box');
   const colorRef = useRef('#6587ff');
   const brushSizeRef = useRef(18);
+  const brushOpacityRef = useRef(1);
+  const brushHardnessRef = useRef(0.82);
+  const eraserRef = useRef(false);
   const drawingRef = useRef(false);
   const [tool, setTool] = useState<ToolMode>('select');
   const [shape, setShape] = useState<ShapeKind>('box');
   const [color, setColor] = useState('#6587ff');
   const [hue, setHue] = useState(220);
   const [brushSize, setBrushSize] = useState(18);
+  const [brushOpacity, setBrushOpacity] = useState(1);
+  const [brushHardness, setBrushHardness] = useState(0.82);
+  const [eraser, setEraser] = useState(false);
   const [selectedName, setSelectedName] = useState('Nothing selected');
   const [inspector, setInspector] = useState({ length: 1.15, breadth: 1.15, height: 1.15, opacity: 1, color: '#6587ff' });
   const [objectCount, setObjectCount] = useState(0);
@@ -55,6 +61,9 @@ export default function App() {
   useEffect(() => { colorRef.current = color; }, [color]);
   useEffect(() => { if (gridRef.current) gridRef.current.visible = showGrid; }, [showGrid]);
   useEffect(() => { brushSizeRef.current = brushSize; }, [brushSize]);
+  useEffect(() => { brushOpacityRef.current = brushOpacity; }, [brushOpacity]);
+  useEffect(() => { brushHardnessRef.current = brushHardness; }, [brushHardness]);
+  useEffect(() => { eraserRef.current = eraser; }, [eraser]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -218,11 +227,15 @@ export default function App() {
         (Math.abs(uv.x - previous.x) > 0.45 || Math.abs(uv.y - previous.y) > 0.45);
       const px = previous && !crossesUvSeam ? previous.x * canvas.width : x;
       const py = previous && !crossesUvSeam ? (1 - previous.y) * canvas.height : y;
-      ctx.strokeStyle = colorRef.current;
-      ctx.fillStyle = colorRef.current;
+      ctx.save();
+      ctx.globalAlpha = brushOpacityRef.current;
+      ctx.strokeStyle = eraserRef.current ? ('#' + ((mesh.material as THREE.MeshStandardMaterial).color.getHexString())) : colorRef.current;
+      ctx.fillStyle = ctx.strokeStyle;
       ctx.lineWidth = brushSizeRef.current * 2.5;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
+      const softness = (1 - brushHardnessRef.current) * brushSizeRef.current * 0.9;
+      if (softness > 0.5) { ctx.shadowBlur = softness; ctx.shadowColor = ctx.strokeStyle; }
       ctx.beginPath();
       ctx.moveTo(px, py);
       ctx.lineTo(x, y);
@@ -230,6 +243,7 @@ export default function App() {
       ctx.beginPath();
       ctx.arc(x, y, brushSizeRef.current * 1.25, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
       texture.needsUpdate = true;
     };
 
@@ -494,11 +508,16 @@ export default function App() {
             {SHAPES.map((item) => <button key={item.id} className={'shape-button ' + (shape === item.id ? 'chosen' : '')} onClick={() => { setShape(item.id); shapeRef.current = item.id; chooseTool('add'); }}><strong>{item.icon}</strong><span>{item.label}</span></button>)}
           </div>
           <div className="panel-divider" />
-          <div className="panel-heading">BRUSH <span>03</span></div>
+          <div className="panel-heading">PAINT & DRAW <span>03</span></div>
+          <div className="paint-tool-row"><button className={!eraser ? 'paint-mode active' : 'paint-mode'} onClick={() => { setEraser(false); eraserRef.current = false; chooseTool('brush'); }}>✎ Brush</button><button className={eraser ? 'paint-mode active' : 'paint-mode'} onClick={() => { setEraser(true); eraserRef.current = true; chooseTool('brush'); }}>⌫ Eraser</button></div>
           <label className="control-label">Size <strong>{brushSize}px</strong></label>
           <input className="range-control" type="range" min="2" max="64" value={brushSize} onChange={(e) => { const v = Number(e.target.value); setBrushSize(v); brushSizeRef.current = v; }} />
-          <div className="brush-preview"><span style={{ width: brushSize, height: brushSize, background: color }} /></div>
-          <p className="panel-hint">Choose Paint brush, then drag across a mesh surface.</p>
+          <label className="control-label">Opacity <strong>{Math.round(brushOpacity * 100)}%</strong></label>
+          <input className="range-control" type="range" min="0.05" max="1" step="0.05" value={brushOpacity} onChange={e => { const v = Number(e.target.value); setBrushOpacity(v); brushOpacityRef.current = v; }} />
+          <label className="control-label">Hardness <strong>{Math.round(brushHardness * 100)}%</strong></label>
+          <input className="range-control" type="range" min="0.05" max="1" step="0.05" value={brushHardness} onChange={e => { const v = Number(e.target.value); setBrushHardness(v); brushHardnessRef.current = v; }} />
+          <div className="brush-preview"><span style={{ width: brushSize, height: brushSize, background: color, opacity: brushOpacity, filter: 'blur(' + ((1 - brushHardness) * 5) + 'px)' }} /></div>
+          <p className="panel-hint">Brush paints the active color. Eraser paints back the object's base material color.</p>
         </aside>
 
         <section className="stage-area">
