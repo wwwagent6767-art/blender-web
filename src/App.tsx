@@ -379,9 +379,9 @@ export default function App() {
     setStatus(next === 'add' ? 'Choose a point on the stage to place the selected shape' : next === 'brush' ? 'Paint directly on an object surface' : 'Select an object or apply the active color');
   };
 
-  const mergeObjects = () => {
+  const mergeObjects = (targets?: THREE.Mesh[]) => {
     const scene = sceneRef.current;
-    const source = [...objectsRef.current];
+    const source = targets ? [...targets] : [...objectsRef.current];
     if (!scene || source.length < 2) { setStatus('Create at least two closed shapes before Boolean Union'); return; }
     let resultMesh: THREE.Mesh | null = null;
     try {
@@ -424,20 +424,22 @@ export default function App() {
         const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         materials.forEach(material => { const mat = material as THREE.MeshStandardMaterial; mat.map?.dispose(); mat.dispose(); });
       });
-      objectsRef.current = [resultMesh];
+      objectsRef.current = objectsRef.current.filter(mesh => !source.includes(mesh)).concat(resultMesh);
       selectedRef.current = resultMesh;
       setSelectedName(resultMesh.name);
       const bounds = new THREE.Box3().setFromObject(resultMesh);
       const size = bounds.getSize(new THREE.Vector3());
       const mat = resultMesh.material as THREE.MeshStandardMaterial;
       setInspector({ length: Number(size.x.toFixed(3)), breadth: Number(size.z.toFixed(3)), height: Number(size.y.toFixed(3)), opacity: mat.opacity, color: '#' + mat.color.getHexString() });
-      setObjectCount(1);
+      setObjectCount(objectsRef.current.length);
       setStatus('Boolean Union complete: overlapping solids fused into one mesh');
     } catch (error) {
       if (resultMesh) { resultMesh.geometry.dispose(); }
       setStatus('Boolean Union failed: ' + (error instanceof Error ? error.message : 'unsupported geometry'));
     }
   };
+
+  const updateTextStyle = (patch: Partial<typeof textStyle>) => { const next = { ...textStyle, ...patch }; setTextStyle(next); textStyleRef.current = next; const mesh = selectedRef.current; if (mesh?.userData.isText) { const canvas = mesh.userData.textCanvas as HTMLCanvasElement; const ctx = canvas.getContext('2d'); if (ctx) { ctx.clearRect(0,0,canvas.width,canvas.height); ctx.globalAlpha=next.opacity; ctx.fillStyle=next.color; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.font=`${next.italic?'italic ':''}${next.bold?'700 ':'400 '}${next.fontSize}px ${next.fontFamily}`; ctx.fillText((mesh.userData.textValue as string)||textValueRef.current,512,128,960); if(next.underline)ctx.fillRect(80,190,864,5); } (mesh.userData.textTexture as THREE.CanvasTexture).needsUpdate=true; } };
 
   const updateSelectedDimension = (axis: 'x' | 'y' | 'z', value: number) => {
     const mesh = selectedRef.current;
@@ -579,10 +581,12 @@ export default function App() {
             <label className="control-label">Height (Y)<input type="number" min="0.001" step="0.1" value={inspector.height} onChange={e => updateSelectedDimension('y', Number(e.target.value))} /></label>
             <label className="control-label">Opacity <strong>{Math.round(inspector.opacity * 100)}%</strong><input type="range" min="0" max="1" step="0.01" value={inspector.opacity} onChange={e => updateSelectedMaterial({ opacity: Number(e.target.value) })} /></label>
             <label className="control-label">Object color<input type="color" value={inspector.color} onChange={e => updateSelectedMaterial({ color: e.target.value })} /></label>
+            <button className="model-action" aria-label="Unnamed merge selection" onClick={() => { if (selectedRef.current) { mergeQueueRef.current = [...mergeQueueRef.current.filter(mesh => mesh !== selectedRef.current), selectedRef.current]; setStatus('Merge source armed. Select another object.'); } }}> </button>
+            {mergePrompt && <div className="merge-confirm"><p>Do you want to merge {mergePrompt.first} with {mergePrompt.second}?</p><div className="text-style-row"><button className="paint-mode active" onClick={() => { const targets = [...mergeQueueRef.current, pendingMergeRef.current].filter(Boolean) as THREE.Mesh[]; mergeQueueRef.current=[]; pendingMergeRef.current=null; setMergePrompt(null); mergeObjects(targets); }}>Yes</button><button className="paint-mode" onClick={() => { mergeQueueRef.current=[]; pendingMergeRef.current=null; setMergePrompt(null); setStatus('Merge cancelled.'); }}>No</button></div></div>}
           </div> : <p className="panel-hint">Left-click a 3D shape to activate its properties.</p>}
           <div className="panel-divider" />
           <div className="panel-heading">SELECTION <span>07</span></div>
-          <div className="selection-card"><span className="selection-glyph">◇</span><div><b>{selectedName}</b><small>{selectedName === 'Nothing selected' ? 'Click an object in the stage' : 'Mesh object · editable'}</small></div></div>
+          <div className="selection-card"><span className="selection-glyph">◇</span><div><b>{selectedName}</b><small>{selectedName === 'Nothing selected' ? 'Click an object in the stage' : isTextSelected ? 'Text object · editable' : 'Mesh object · editable'}</small></div></div>
           <p className="panel-hint">Select tool: click an object to inspect it. Brush tool: drag to paint. Boolean Union fuses overlapping solids; GLB export saves visible models.</p>
         </aside>
       </section>
