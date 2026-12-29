@@ -21,6 +21,7 @@ export default function App() {
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const gridRef = useRef<THREE.Object3D | null>(null);
   const raycasterRef = useRef(new THREE.Raycaster());
   const objectsRef = useRef<THREE.Mesh[]>([]);
   const selectedRef = useRef<THREE.Mesh | null>(null);
@@ -42,6 +43,7 @@ export default function App() {
   useEffect(() => { toolRef.current = tool; }, [tool]);
   useEffect(() => { shapeRef.current = shape; }, [shape]);
   useEffect(() => { colorRef.current = color; }, [color]);
+  useEffect(() => { if (gridRef.current) gridRef.current.visible = showGrid; }, [showGrid]);
   useEffect(() => { brushSizeRef.current = brushSize; }, [brushSize]);
 
   useEffect(() => {
@@ -98,6 +100,8 @@ export default function App() {
     const grid = new THREE.GridHelper(40, 40, 0x687384, 0x414955);
     grid.position.y = -0.02;
     grid.name = 'Stage grid';
+    grid.visible = showGrid;
+    gridRef.current = grid;
     scene.add(grid);
 
     const axes = new THREE.AxesHelper(1.6);
@@ -282,6 +286,7 @@ export default function App() {
       });
       renderer.dispose();
       renderer.domElement.remove();
+      gridRef.current = null;
       sceneRef.current = null;
       cameraRef.current = null;
       rendererRef.current = null;
