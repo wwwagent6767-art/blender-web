@@ -555,3 +555,16 @@ button:focus-visible,input:focus-visible {
 .merge-confirm p{margin:0 0 8px}
 .merge-confirm .text-style-row{grid-template-columns:1fr 1fr}
 @media(max-width:560px){.xyz-fields{gap:4px}.xyz-fields input{padding:5px 3px}.mesh-toggle{font-size:9px}}
+
+
+/* Conditional merged-mesh workspace */
+.mesh-tab-active{border-color:#bf8056!important;background:#46372f!important;color:#ffc08d!important}
+.mesh-workspace{display:flex;flex-direction:column;gap:8px;margin:0 0 14px;padding:12px;border:1px solid #8e684c;border-radius:9px;background:linear-gradient(155deg,#30333a,#242a33);box-shadow:0 8px 22px #0003}
+.mesh-workspace .panel-heading{margin:5px 0 2px}
+.mesh-target{padding:9px;border:1px solid #4c5867;border-radius:6px;background:#1c242e;color:#ffc08d;font-size:11px;font-weight:750;overflow-wrap:anywhere}
+.mesh-workspace .panel-hint{margin:2px 0 5px}
+.mesh-edit-status{padding:8px;border:1px solid #9a704b;border-radius:5px;background:#40342c;color:#ffd0a8;text-align:center;font-size:9px;font-weight:800;letter-spacing:.1em}
+.mesh-action-row{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.mesh-workspace .model-action{margin:0}
+.mesh-workspace .mesh-accept{border-color:#5d9878;background:#294637;color:#d5ffe6}
+.mesh-workspace .mesh-accept:hover{background:#345944}
