@@ -66,7 +66,7 @@ export default function App() {
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
@@ -89,7 +89,7 @@ export default function App() {
     const key = new THREE.DirectionalLight(0xffffff, 3.0);
     key.position.set(5, 10, 6);
     key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.mapSize.set(512, 512);
     scene.add(key);
     const fill = new THREE.DirectionalLight(0x8ab8ff, 1.0);
     fill.position.set(-6, 4, -4);
@@ -325,19 +325,36 @@ export default function App() {
     const source = objectsRef.current;
     if (!scene || source.length < 2) { setStatus('Create at least two objects before merging'); return; }
     try {
-      const geometries = source.map(mesh => { mesh.updateMatrixWorld(true); const geometry = mesh.geometry.clone(); geometry.applyMatrix4(mesh.matrixWorld); return geometry; });
-      const mergedGeometry = BufferGeometryUtils.mergeGeometries(geometries, false);
+      const geometries = source.map((mesh, materialIndex) => {
+        mesh.updateMatrixWorld(true);
+        const geometry = mesh.geometry.clone();
+        geometry.applyMatrix4(mesh.matrixWorld);
+        geometry.clearGroups();
+        const count = geometry.index?.count ?? geometry.getAttribute('position').count;
+        geometry.addGroup(0, count, materialIndex);
+        return geometry;
+      });
+      const mergedGeometry = BufferGeometryUtils.mergeGeometries(geometries, true);
       geometries.forEach(geometry => geometry.dispose());
       if (!mergedGeometry) { setStatus('Merge failed: incompatible mesh attributes'); return; }
-      const base = (selectedRef.current?.material ?? source[0].material) as THREE.MeshStandardMaterial;
-      const merged = new THREE.Mesh(mergedGeometry, base.clone());
+      const mergedMaterials = source.map(mesh => {
+        const original = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+        const copy = original.clone();
+        if (original.map) copy.map = original.map.clone();
+        return copy;
+      });
+      const merged = new THREE.Mesh(mergedGeometry, mergedMaterials);
       merged.name = 'Merged Mesh';
       merged.castShadow = true; merged.receiveShadow = true;
       scene.add(merged);
       source.forEach(mesh => {
         scene.remove(mesh); mesh.geometry.dispose();
         const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        materials.forEach(material => { const mat = material as THREE.MeshStandardMaterial; mat.map?.dispose(); mat.dispose(); });
+        materials.forEach(material => {
+          const mat = material as THREE.MeshStandardMaterial;
+          mat.map?.dispose();
+          mat.dispose();
+        });
       });
       objectsRef.current = [merged]; selectedRef.current = merged;
       setSelectedName(merged.name); setObjectCount(1); setStatus('Merged scene objects into one mesh');
