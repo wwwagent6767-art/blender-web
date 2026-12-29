@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { ADDITION, Brush, Evaluator } from 'three-bvh-csg';
 
 type ShapeKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'torus' | 'sun';
 type ToolMode = 'select' | 'add' | 'brush';
@@ -43,6 +44,7 @@ export default function App() {
   const [hue, setHue] = useState(220);
   const [brushSize, setBrushSize] = useState(18);
   const [selectedName, setSelectedName] = useState('Nothing selected');
+  const [inspector, setInspector] = useState({ length: 1.15, breadth: 1.15, height: 1.15, opacity: 1, color: '#6587ff' });
   const [objectCount, setObjectCount] = useState(0);
   const [showGrid, setShowGrid] = useState(true);
   const [showOutliner, setShowOutliner] = useState(true);
@@ -234,6 +236,9 @@ export default function App() {
           objectsRef.current.push(mesh);
           selectedRef.current = mesh;
           setSelectedName(mesh.name);
+          const bounds = new THREE.Box3().setFromObject(mesh); const size = bounds.getSize(new THREE.Vector3());
+          const mat = mesh.material as THREE.MeshStandardMaterial;
+          setInspector({ length: Number(size.x.toFixed(3)), breadth: Number(size.z.toFixed(3)), height: Number(size.y.toFixed(3)), opacity: mat.opacity, color: '#' + mat.color.getHexString() });
           setObjectCount(objectsRef.current.length);
           setStatus('Created ' + mesh.name);
         }
@@ -255,13 +260,15 @@ export default function App() {
         const mesh = hit.object;
         selectedRef.current = mesh;
         setSelectedName(mesh.name);
-        const mat = mesh.material as THREE.MeshStandardMaterial;
-        mat.color.set(colorRef.current);
-        mat.needsUpdate = true;
-        setStatus('Applied ' + colorRef.current.toUpperCase());
+        const bounds = new THREE.Box3().setFromObject(mesh);
+        const size = bounds.getSize(new THREE.Vector3());
+        const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+        setInspector({ length: Number(size.x.toFixed(3)), breadth: Number(size.z.toFixed(3)), height: Number(size.y.toFixed(3)), opacity: mat.opacity, color: '#' + mat.color.getHexString() });
+        setStatus('Selected ' + mesh.name);
       } else {
         selectedRef.current = null;
         setSelectedName('Nothing selected');
+        setStatus('Selection cleared');
       }
     };
     const onPointerMove = (event: PointerEvent) => {
@@ -322,43 +329,93 @@ export default function App() {
 
   const mergeObjects = () => {
     const scene = sceneRef.current;
-    const source = objectsRef.current;
-    if (!scene || source.length < 2) { setStatus('Create at least two objects before merging'); return; }
+    const source = [...objectsRef.current];
+    if (!scene || source.length < 2) { setStatus('Create at least two closed shapes before Boolean Union'); return; }
+    let resultMesh: THREE.Mesh | null = null;
     try {
-      const geometries = source.map((mesh, materialIndex) => {
+      const evaluator = new Evaluator();
+      evaluator.useGroups = false;
+      let accumulated: Brush | null = null;
+      for (const mesh of source) {
         mesh.updateMatrixWorld(true);
-        const geometry = mesh.geometry.clone();
-        geometry.applyMatrix4(mesh.matrixWorld);
-        geometry.clearGroups();
-        const count = geometry.index?.count ?? geometry.getAttribute('position').count;
-        geometry.addGroup(0, count, materialIndex);
-        return geometry;
-      });
-      const mergedGeometry = BufferGeometryUtils.mergeGeometries(geometries, true);
-      geometries.forEach(geometry => geometry.dispose());
-      if (!mergedGeometry) { setStatus('Merge failed: incompatible mesh attributes'); return; }
-      const mergedMaterials = source.map(mesh => {
-        const original = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
-        const copy = original.clone();
-        if (original.map) copy.map = original.map.clone();
-        return copy;
-      });
-      const merged = new THREE.Mesh(mergedGeometry, mergedMaterials);
-      merged.name = 'Merged Mesh';
-      merged.castShadow = true; merged.receiveShadow = true;
-      scene.add(merged);
+        const material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+        const brush = new Brush(mesh.geometry.clone(), material.clone());
+        brush.position.copy(mesh.getWorldPosition(new THREE.Vector3()));
+        brush.quaternion.copy(mesh.getWorldQuaternion(new THREE.Quaternion()));
+        brush.scale.copy(mesh.getWorldScale(new THREE.Vector3()));
+        brush.updateMatrixWorld(true);
+        if (!accumulated) accumulated = brush;
+        else {
+          const next = evaluator.evaluate(accumulated, brush, ADDITION);
+          accumulated.geometry.dispose();
+          accumulated.material = new THREE.MeshStandardMaterial({ color: colorRef.current, roughness: 0.48, metalness: 0.08 });
+          brush.geometry.dispose();
+          const nextBrush = new Brush(next.geometry, next.material);
+          nextBrush.position.copy(next.position);
+          nextBrush.quaternion.copy(next.quaternion);
+          nextBrush.scale.copy(next.scale);
+          nextBrush.updateMatrixWorld(true);
+          accumulated = nextBrush;
+        }
+      }
+      if (!accumulated) throw new Error('No valid mesh inputs');
+      resultMesh = new THREE.Mesh(accumulated.geometry, accumulated.material);
+      resultMesh.name = 'Boolean Union';
+      resultMesh.castShadow = true; resultMesh.receiveShadow = true;
+      resultMesh.position.copy(accumulated.position);
+      resultMesh.quaternion.copy(accumulated.quaternion);
+      resultMesh.scale.copy(accumulated.scale);
+      scene.add(resultMesh);
       source.forEach(mesh => {
-        scene.remove(mesh); mesh.geometry.dispose();
+        scene.remove(mesh);
+        mesh.geometry.dispose();
         const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        materials.forEach(material => {
-          const mat = material as THREE.MeshStandardMaterial;
-          mat.map?.dispose();
-          mat.dispose();
-        });
+        materials.forEach(material => { const mat = material as THREE.MeshStandardMaterial; mat.map?.dispose(); mat.dispose(); });
       });
-      objectsRef.current = [merged]; selectedRef.current = merged;
-      setSelectedName(merged.name); setObjectCount(1); setStatus('Merged scene objects into one mesh');
-    } catch (error) { setStatus('Merge failed: ' + (error instanceof Error ? error.message : 'unknown error')); }
+      objectsRef.current = [resultMesh];
+      selectedRef.current = resultMesh;
+      setSelectedName(resultMesh.name);
+      const bounds = new THREE.Box3().setFromObject(resultMesh);
+      const size = bounds.getSize(new THREE.Vector3());
+      const mat = resultMesh.material as THREE.MeshStandardMaterial;
+      setInspector({ length: Number(size.x.toFixed(3)), breadth: Number(size.z.toFixed(3)), height: Number(size.y.toFixed(3)), opacity: mat.opacity, color: '#' + mat.color.getHexString() });
+      setObjectCount(1);
+      setStatus('Boolean Union complete: overlapping solids fused into one mesh');
+    } catch (error) {
+      if (resultMesh) { resultMesh.geometry.dispose(); }
+      setStatus('Boolean Union failed: ' + (error instanceof Error ? error.message : 'unsupported geometry'));
+    }
+  };
+
+  const updateSelectedDimension = (axis: 'x' | 'y' | 'z', value: number) => {
+    const mesh = selectedRef.current;
+    if (!mesh || !Number.isFinite(value) || value <= 0) return;
+    mesh.geometry.computeBoundingBox();
+    const bounds = mesh.geometry.boundingBox;
+    if (!bounds) return;
+    const size = bounds.getSize(new THREE.Vector3());
+    const current = axis === 'x' ? size.x * mesh.scale.x : axis === 'y' ? size.y * mesh.scale.y : size.z * mesh.scale.z;
+    const factor = value / Math.max(current, 0.0001);
+    if (axis === 'x') mesh.scale.x *= factor;
+    if (axis === 'y') mesh.scale.y *= factor;
+    if (axis === 'z') mesh.scale.z *= factor;
+    mesh.updateMatrixWorld(true);
+    const next = { ...inspector, length: axis === 'x' ? value : inspector.length, breadth: axis === 'z' ? value : inspector.breadth, height: axis === 'y' ? value : inspector.height };
+    setInspector(next);
+  };
+
+  const updateSelectedMaterial = (patch: Partial<typeof inspector>) => {
+    const mesh = selectedRef.current;
+    if (!mesh) return;
+    const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+    if (patch.color) { mat.color.set(patch.color); setInspector(current => ({ ...current, color: patch.color! })); }
+    if (patch.opacity !== undefined) {
+      mat.opacity = patch.opacity;
+      mat.transparent = patch.opacity < 1;
+      mat.depthWrite = patch.opacity >= 1;
+      mat.needsUpdate = true;
+      setInspector(current => ({ ...current, opacity: patch.opacity! }));
+    }
   };
 
   const exportGLB = async () => {
@@ -395,7 +452,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><span className="brand-mark">◈</span><span>BLENDER<span className="brand-light">WEB</span></span><small>3D CREATOR</small></div>
         <nav className="top-menu"><button>File</button><button>Edit</button><button>Render</button><button>Window</button><button>Help</button></nav>
-        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={mergeObjects}>Merge meshes</button><button className="top-button" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
+        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={mergeObjects}>Boolean Union</button><button className="top-button" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
       </header>
 
       <section className="workspace">
@@ -435,7 +492,7 @@ export default function App() {
           {objectsRef.current.map((mesh) => <div className={'outliner-row nested ' + (selectedName === mesh.name ? 'selected-row' : '')} key={mesh.uuid}><span>◉</span><span className="object-icon">◇</span><span>{mesh.name}</span></div>)}
           <div className="panel-divider" />
           <div className="panel-heading">MODELING <span>04</span></div>
-          <button className="model-action" onClick={mergeObjects}>Merge all shapes into one mesh</button>
+          <button className="model-action" onClick={mergeObjects}>Boolean Union (fuse solids)</button>
           <p className="panel-hint">Combine primitives for simple low-poly models, such as a sun.</p>
           <div className="panel-divider" />
           <div className="panel-heading">COLOR & MATERIAL <span>05</span></div>
@@ -443,9 +500,19 @@ export default function App() {
           <div className="color-current"><input type="color" value={color} onChange={(e) => chooseColor(e.target.value)} /><span>{color.toUpperCase()}</span></div>
           <div className="paint-picker"><button className="color-field" aria-label="Choose saturation and brightness" style={{ background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${hue},100%,50%))` }} onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)); const value = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)); chooseColor(hsvToHex(hue, saturation, value)); }} /><label className="hue-row">Hue<input aria-label="Hue" type="range" min="0" max="360" value={hue} onChange={(event) => { const next = Number(event.target.value); setHue(next); chooseColor(hsvToHex(next, 1, 1)); }} /></label><div className="palette-grid">{PALETTE.map((swatch) => <button key={swatch} aria-label={'Choose ' + swatch} title={swatch} className={color.toLowerCase() === swatch ? 'swatch selected-swatch' : 'swatch'} style={{ background: swatch }} onClick={() => chooseColor(swatch)} />)}</div></div>
           <div className="panel-divider" />
-          <div className="panel-heading">SELECTION <span>05</span></div>
+          <div className="panel-heading">PROPERTY INSPECTOR <span>06</span></div>
+          {selectedRef.current ? <div className="property-inspector">
+            <div className="property-object-name">{selectedName}</div>
+            <label className="control-label">Length (X)<input type="number" min="0.001" step="0.1" value={inspector.length} onChange={e => updateSelectedDimension('x', Number(e.target.value))} /></label>
+            <label className="control-label">Breadth (Z)<input type="number" min="0.001" step="0.1" value={inspector.breadth} onChange={e => updateSelectedDimension('z', Number(e.target.value))} /></label>
+            <label className="control-label">Height (Y)<input type="number" min="0.001" step="0.1" value={inspector.height} onChange={e => updateSelectedDimension('y', Number(e.target.value))} /></label>
+            <label className="control-label">Opacity <strong>{Math.round(inspector.opacity * 100)}%</strong><input type="range" min="0.05" max="1" step="0.01" value={inspector.opacity} onChange={e => updateSelectedMaterial({ opacity: Number(e.target.value) })} /></label>
+            <label className="control-label">Object color<input type="color" value={inspector.color} onChange={e => updateSelectedMaterial({ color: e.target.value })} /></label>
+          </div> : <p className="panel-hint">Left-click a 3D shape to activate its properties.</p>}
+          <div className="panel-divider" />
+          <div className="panel-heading">SELECTION <span>07</span></div>
           <div className="selection-card"><span className="selection-glyph">◇</span><div><b>{selectedName}</b><small>{selectedName === 'Nothing selected' ? 'Click an object in the stage' : 'Mesh object · editable'}</small></div></div>
-          <p className="panel-hint">Select tool: click an object to apply color. Brush tool: drag to paint. Merge meshes combines current objects; GLB export saves the visible models.</p>
+          <p className="panel-hint">Select tool: click an object to apply color. Brush tool: drag to paint. Boolean Union fuses overlapping solids; GLB export saves visible models.</p>
         </aside>
       </section>
       <footer className="statusbar"><span><i className="status-live" /> READY</span><span>BLENDER-WEB · INTERACTIVE 3D STAGE</span><span>Three.js · WebGL</span></footer>
