@@ -5,7 +5,7 @@ import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUti
 import { ADDITION, Brush, Evaluator } from 'three-bvh-csg';
 
 type ShapeKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'torus' | 'sun';
-type ToolMode = 'select' | 'add' | 'brush';
+type ToolMode = 'select' | 'add' | 'brush' | 'text';
 
 const SHAPES: { id: ShapeKind; label: string; icon: string }[] = [
   { id: 'box', label: 'Cube', icon: '▧' },
@@ -41,6 +41,18 @@ export default function App() {
   const brushHardnessRef = useRef(0.82);
   const eraserRef = useRef(false);
   const drawingRef = useRef(false);
+  const wireframeRef = useRef(false);
+  const textValueRef = useRef('Your text');
+  const textStyleRef = useRef({ fontFamily: 'Arial', fontSize: 96, bold: false, italic: false, underline: false, color: '#ffffff', opacity: 1 });
+  const applyTextRef = useRef(false);
+  const mergeQueueRef = useRef<THREE.Mesh[]>([]);
+  const pendingMergeRef = useRef<THREE.Mesh | null>(null);
+  const [position, setPosition] = useState({ x: 0, y: 0, z: 0 });
+  const [showMesh, setShowMesh] = useState(false);
+  const [textValue, setTextValue] = useState('Your text');
+  const [textStyle, setTextStyle] = useState({ fontFamily: 'Arial', fontSize: 96, bold: false, italic: false, underline: false, color: '#ffffff', opacity: 1 });
+  const [isTextSelected, setIsTextSelected] = useState(false);
+  const [mergePrompt, setMergePrompt] = useState<{ first: string; second: string } | null>(null);
   const [tool, setTool] = useState<ToolMode>('select');
   const [shape, setShape] = useState<ShapeKind>('box');
   const [color, setColor] = useState('#6587ff');
@@ -60,6 +72,9 @@ export default function App() {
   useEffect(() => { shapeRef.current = shape; }, [shape]);
   useEffect(() => { colorRef.current = color; }, [color]);
   useEffect(() => { if (gridRef.current) gridRef.current.visible = showGrid; }, [showGrid]);
+  useEffect(() => { wireframeRef.current = showMesh; objectsRef.current.forEach(mesh => { const old = mesh.getObjectByName('__mesh_wireframe'); if (showMesh && !old) { const lines = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), new THREE.LineBasicMaterial({ color: 0x9ed8ff, transparent: true, opacity: 0.8 })); lines.name = '__mesh_wireframe'; mesh.add(lines); } else if (!showMesh && old) { mesh.remove(old); (old as THREE.LineSegments).geometry.dispose(); ((old as THREE.LineSegments).material as THREE.Material).dispose(); } }); }, [showMesh]);
+  useEffect(() => { textValueRef.current = textValue; }, [textValue]);
+  useEffect(() => { textStyleRef.current = textStyle; }, [textStyle]);
   useEffect(() => { brushSizeRef.current = brushSize; }, [brushSize]);
   useEffect(() => { brushOpacityRef.current = brushOpacity; }, [brushOpacity]);
   useEffect(() => { brushHardnessRef.current = brushHardness; }, [brushHardness]);
@@ -187,6 +202,7 @@ export default function App() {
       mesh.name = kind[0].toUpperCase() + kind.slice(1) + ' ' + (objectsRef.current.length + 1);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      if (wireframeRef.current) { const lines = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), new THREE.LineBasicMaterial({ color: 0x9ed8ff, transparent: true, opacity: 0.8 })); lines.name = '__mesh_wireframe'; mesh.add(lines); }
       return mesh;
     };
 
@@ -255,6 +271,7 @@ export default function App() {
       const ray = raycast(event);
       const hits = ray.intersectObjects(objectsRef.current, false);
       const hit = hits[0];
+      if (toolRef.current === 'text') { const point = new THREE.Vector3(); const plane = new THREE.Plane(new THREE.Vector3(0,1,0),0); if(ray.ray.intersectPlane(plane,point)){ const style=textStyleRef.current; const value=textValueRef.current || 'Text'; const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=256;const ctx=canvas.getContext('2d');if(ctx){ctx.clearRect(0,0,1024,256);ctx.globalAlpha=style.opacity;ctx.fillStyle=style.color;ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=`${style.italic?'italic ':''}${style.bold?'700 ':'400 '}${style.fontSize}px ${style.fontFamily}`;ctx.fillText(value,512,128,960);if(style.underline)ctx.fillRect(80,190,864,5);}const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;const material=new THREE.MeshBasicMaterial({map:texture,transparent:true,side:THREE.DoubleSide,depthWrite:false});const width=Math.max(0.8,Math.min(4,value.length*0.16));const label=new THREE.Mesh(new THREE.PlaneGeometry(width,width*0.25),material);label.position.set(point.x,1.15,point.z);label.name='Text '+(objectsRef.current.filter(o=>o.userData.isText).length+1);label.userData.isText=true;label.userData.textCanvas=canvas;label.userData.textTexture=texture;label.userData.textValue=value;scene.add(label);objectsRef.current.push(label);selectedRef.current=label;setSelectedName(label.name);setIsTextSelected(true);setPosition({x:label.position.x,y:label.position.y,z:label.position.z});setObjectCount(objectsRef.current.length);setStatus('Created text object');}return; }
       if (toolRef.current === 'add') {
         const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
         const point = new THREE.Vector3();
@@ -288,8 +305,11 @@ export default function App() {
         }
         return;
       }
+      if (applyTextRef.current && hit?.object instanceof THREE.Mesh && !hit.object.userData.isText) { const target=hit.object as THREE.Mesh;const style=textStyleRef.current;const value=textValueRef.current||'Text';const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=512;const ctx=canvas.getContext('2d');if(ctx){ctx.clearRect(0,0,1024,512);ctx.globalAlpha=style.opacity;ctx.fillStyle=style.color;ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=`${style.italic?'italic ':''}${style.bold?'700 ':'400 '}${style.fontSize}px ${style.fontFamily}`;ctx.fillText(value,512,256,980);if(style.underline)ctx.fillRect(100,390,824,5);}const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;const materials=Array.isArray(target.material)?target.material.map(()=>new THREE.MeshBasicMaterial({map:texture,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,side:THREE.DoubleSide})):new THREE.MeshBasicMaterial({map:texture,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,side:THREE.DoubleSide});if(Array.isArray(materials)&&target.geometry.type==='BoxGeometry'){[2,3].forEach(i=>{(materials[i] as THREE.MeshBasicMaterial).map=null;});}const overlay=new THREE.Mesh(target.geometry.clone(),materials as THREE.Material|THREE.Material[]);overlay.name='__applied_text';overlay.userData.textTexture=texture;target.add(overlay);target.userData.appliedText=overlay;applyTextRef.current=false;setStatus('Text projected using target UV coordinates');return;}
       if (hit?.object instanceof THREE.Mesh) {
         const mesh = hit.object;
+        setIsTextSelected(Boolean(mesh.userData.isText));setPosition({x:mesh.position.x,y:mesh.position.y,z:mesh.position.z});
+        if(mergeQueueRef.current.length&&!mesh.userData.isText&&!mergeQueueRef.current.includes(mesh)){pendingMergeRef.current=mesh;setMergePrompt({first:mergeQueueRef.current.map(m=>m.name).join(', '),second:mesh.name});}
         selectedRef.current = mesh;
         setSelectedName(mesh.name);
         const bounds = new THREE.Box3().setFromObject(mesh);
@@ -503,6 +523,9 @@ export default function App() {
           <button className={'tool-button ' + (tool === 'select' ? 'active' : '')} onClick={() => chooseTool('select')}><b>↖</b><span>Select</span><kbd>Q</kbd></button>
           <button className={'tool-button ' + (tool === 'add' ? 'active' : '')} onClick={() => chooseTool('add')}><b>＋</b><span>Place shape</span><kbd>A</kbd></button>
           <button className={'tool-button ' + (tool === 'brush' ? 'active' : '')} onClick={() => chooseTool('brush')}><b>✎</b><span>Paint brush</span><kbd>B</kbd></button>
+          <button className={'tool-button ' + (tool === 'text' ? 'active' : '')} onClick={() => chooseTool('text')}><b>T</b><span>Text tool</span><kbd>T</kbd></button>
+          <div className="panel-divider" />
+          <div className="panel-heading">TEXT STUDIO</div><textarea className="text-input" value={textValue} onChange={e=>setTextValue(e.target.value)} aria-label="Text content"/><label className="control-label">Font family<select value={textStyle.fontFamily} onChange={e=>setTextStyle(v=>({...v,fontFamily:e.target.value}))}><option>Arial</option><option>Georgia</option><option>Verdana</option><option>Courier New</option><option>Impact</option><option>Times New Roman</option></select></label><label className="control-label">Font size<input type="range" min="24" max="160" value={textStyle.fontSize} onChange={e=>setTextStyle(v=>({...v,fontSize:Number(e.target.value)}))}/></label><div className="text-style-row"><button className="paint-mode" onClick={()=>setTextStyle(v=>({...v,bold:!v.bold}))}>B</button><button className="paint-mode" onClick={()=>setTextStyle(v=>({...v,italic:!v.italic}))}><i>I</i></button><button className="paint-mode" onClick={()=>setTextStyle(v=>({...v,underline:!v.underline}))}><u>U</u></button></div><label className="control-label">Text color<input type="color" value={textStyle.color} onChange={e=>setTextStyle(v=>({...v,color:e.target.value}))}/></label><label className="control-label">Text opacity<input type="range" min="0.05" max="1" step="0.05" value={textStyle.opacity} onChange={e=>setTextStyle(v=>({...v,opacity:Number(e.target.value)}))}/></label><button className="model-action" onClick={()=>{applyTextRef.current=true;chooseTool('select');setStatus('Click a target mesh to apply text');}}>Apply on Object</button>
           <div className="panel-divider" />
           <div className="panel-heading">PRIMITIVES <span>02</span></div>
           <div className="shape-grid">
@@ -522,11 +545,11 @@ export default function App() {
         </aside>
 
         <section className="stage-area">
-          <div className="stage-toolbar"><div><span className="stage-dot" /> <b>3D STAGE</b><span className="stage-sub">Perspective</span></div><div className="stage-controls"><button onClick={() => setShowGrid((v) => !v)} className={showGrid ? 'control-active' : ''}>▦ Grid</button><button onClick={resetView}>⌖ Focus</button><span className="stage-divider" /><span>XYZ</span></div></div>
+          <div className="stage-toolbar"><div><span className="stage-dot" /> <b>3D STAGE</b><span className="stage-sub">Perspective</span></div><div className="stage-controls"><button onClick={() => setShowGrid((v) => !v)} className={showGrid ? 'control-active' : ''}>▦ Grid</button><label className="mesh-toggle"><input type="checkbox" checked={showMesh} onChange={e=>setShowMesh(e.target.checked)}/> View Mesh</label><button onClick={resetView}>⌖ Focus</button><span className="stage-divider" /><span>XYZ</span></div></div>
           <div className="viewport-wrap" ref={hostRef} style={{ backgroundImage: showGrid ? undefined : 'none' }}>
             {!showGrid && <div className="grid-off" />}
             {tool === 'add' && <div className="viewport-tip">＋ Click the stage to place a {shape}</div>}
-            {tool === 'brush' && <div className="viewport-tip">✎ Drag on an object to paint</div>}
+            {tool === 'brush' && <div className="viewport-tip">✎ Drag on an object to paint</div>}{tool === 'text' && <div className="viewport-tip">T Click the stage to place text</div>}
             <div className="axis-widget"><span className="axis-x">X</span><span className="axis-y">Y</span><span className="axis-z">Z</span></div>
           </div>
           <div className="stage-footer"><span>{status}</span><span>{objectCount} object{objectCount === 1 ? '' : 's'}</span><span>Orbit: drag · Zoom: wheel · Pan: right drag</span></div>
@@ -550,6 +573,7 @@ export default function App() {
           <div className="panel-heading">PROPERTY INSPECTOR <span>06</span></div>
           {selectedRef.current ? <div className="property-inspector">
             <div className="property-object-name">{selectedName}</div>
+            <div className="property-subheading">TRANSFORM · POSITION</div><div className="xyz-fields"><label>X<input type="number" step="0.1" value={position.x.toFixed(2)} onChange={e=>{const v=Number(e.target.value);if(Number.isFinite(v)&&selectedRef.current){selectedRef.current.position.x=v;setPosition(p=>({...p,x:v}));}}}/></label><label>Y<input type="number" step="0.1" value={position.y.toFixed(2)} onChange={e=>{const v=Number(e.target.value);if(Number.isFinite(v)&&selectedRef.current){selectedRef.current.position.y=v;setPosition(p=>({...p,y:v}));}}}/></label><label>Z<input type="number" step="0.1" value={position.z.toFixed(2)} onChange={e=>{const v=Number(e.target.value);if(Number.isFinite(v)&&selectedRef.current){selectedRef.current.position.z=v;setPosition(p=>({...p,z:v}));}}}/></label></div>
             <label className="control-label">Length (X)<input type="number" min="0.001" step="0.1" value={inspector.length} onChange={e => updateSelectedDimension('x', Number(e.target.value))} /></label>
             <label className="control-label">Breadth (Z)<input type="number" min="0.001" step="0.1" value={inspector.breadth} onChange={e => updateSelectedDimension('z', Number(e.target.value))} /></label>
             <label className="control-label">Height (Y)<input type="number" min="0.001" step="0.1" value={inspector.height} onChange={e => updateSelectedDimension('y', Number(e.target.value))} /></label>
