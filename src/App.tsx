@@ -368,7 +368,7 @@ export default function App() {
           words.forEach(pushWord);
           if (current) chunks.push(current);
           if (chunks.length <= maxFaces) return chunks;
-          return chunks.slice(0, maxFaces - 1).concat(chunks.slice(maxFaces - 1).join(' '));
+          return chunks;
         };
         target.updateMatrixWorld(true);
         let appliedFaces = 1;
@@ -383,6 +383,7 @@ export default function App() {
               measure.font = `${style.italic ? 'italic ' : ''}${style.bold ? '700 ' : '400 '}${scaledSize}px ${style.fontFamily}`;
               chunks = splitToFaces(measure, value, 940, 4);
             }
+            if (chunks.length > 4) chunks = [...chunks.slice(0, 3), chunks.slice(3).join(' ')];
             const ring = [4, 0, 5, 1];
             const clickedFace = hit.face?.materialIndex ?? 4;
             const start = Math.max(0, ring.indexOf(clickedFace));
@@ -651,7 +652,7 @@ export default function App() {
     <main className="editor-shell">
       <header className="topbar">
         <div className="brand"><span className="brand-mark">◈</span><span>BLENDER<span className="brand-light">WEB</span></span><small>3D CREATOR</small></div>
-        <nav className="top-menu"><button>File</button><button>Edit</button><button>Render</button><button>Window</button><button>Help</button></nav>
+        <div className="workspace-mode">SCENE EDITOR <span>·</span> OBJECT MODE</div>
         <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={mergeObjects}>Boolean Union</button>{meshTabAvailable && <button className={showMeshTab?'top-button mesh-tab-active':'top-button'} onClick={()=>setShowMeshTab(v=>!v)}>Mesh</button>}<button className="top-button primary-action" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
       </header>
 
