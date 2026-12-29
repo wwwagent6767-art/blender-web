@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-type ShapeKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'torus';
+type ShapeKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'torus' | 'sun';
 type ToolMode = 'select' | 'add' | 'brush';
 
 const SHAPES: { id: ShapeKind; label: string; icon: string }[] = [
@@ -11,9 +12,15 @@ const SHAPES: { id: ShapeKind; label: string; icon: string }[] = [
   { id: 'cylinder', label: 'Cylinder', icon: '▤' },
   { id: 'cone', label: 'Cone', icon: '▲' },
   { id: 'torus', label: 'Torus', icon: '◎' },
+  { id: 'sun', label: 'Sun', icon: '☼' },
 ];
 
-const PALETTE = ['#e7eaf0', '#ff5b57', '#ff9f43', '#ffd166', '#6bdba8', '#43b9e8', '#6587ff', '#a77bfa', '#f06ab5', '#202633'];
+const PALETTE = ['#ffffff','#c0c0c0','#808080','#000000','#ff0000','#800000','#ffff00','#808000','#00ff00','#008000','#00ffff','#008080','#0000ff','#000080','#ff00ff','#800080','#ff8c00','#ffd700','#7cfc00','#20b2aa','#1e90ff','#9370db','#ff69b4','#8b4513'];
+
+function hsvToHex(h: number, s: number, v: number): string {
+  const f = (n: number) => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
+  return '#' + [f(5), f(3), f(1)].map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
+}
 
 export default function App() {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -33,6 +40,7 @@ export default function App() {
   const [tool, setTool] = useState<ToolMode>('select');
   const [shape, setShape] = useState<ShapeKind>('box');
   const [color, setColor] = useState('#6587ff');
+  const [hue, setHue] = useState(220);
   const [brushSize, setBrushSize] = useState(18);
   const [selectedName, setSelectedName] = useState('Nothing selected');
   const [objectCount, setObjectCount] = useState(0);
@@ -147,6 +155,20 @@ export default function App() {
         case 'cylinder': geometry = new THREE.CylinderGeometry(0.52, 0.52, 1.15, 40); break;
         case 'cone': geometry = new THREE.ConeGeometry(0.68, 1.3, 40); break;
         case 'torus': geometry = new THREE.TorusGeometry(0.52, 0.2, 18, 56); break;
+        case 'sun': {
+          const parts: THREE.BufferGeometry[] = [new THREE.SphereGeometry(0.58, 32, 24)];
+          for (let i = 0; i < 12; i++) {
+            const spike = new THREE.ConeGeometry(0.16, 0.52, 12);
+            const angle = (i / 12) * Math.PI * 2;
+            spike.rotateZ(Math.PI / 2);
+            spike.rotateY(-angle);
+            spike.translate(Math.cos(angle) * 0.76, Math.sin(angle) * 0.76, 0);
+            parts.push(spike);
+          }
+          geometry = BufferGeometryUtils.mergeGeometries(parts, false) ?? new THREE.SphereGeometry(0.7, 32, 24);
+          parts.forEach(part => part.dispose());
+          break;
+        }
         default: geometry = new THREE.BoxGeometry(1.15, 1.15, 1.15, 1, 1, 1);
       }
       const material = new THREE.MeshStandardMaterial({ color: colorRef.current, roughness: 0.48, metalness: 0.08 });
@@ -298,6 +320,44 @@ export default function App() {
     setStatus(next === 'add' ? 'Choose a point on the stage to place the selected shape' : next === 'brush' ? 'Paint directly on an object surface' : 'Select an object or apply the active color');
   };
 
+  const mergeObjects = () => {
+    const scene = sceneRef.current;
+    const source = objectsRef.current;
+    if (!scene || source.length < 2) { setStatus('Create at least two objects before merging'); return; }
+    try {
+      const geometries = source.map(mesh => { mesh.updateMatrixWorld(true); const geometry = mesh.geometry.clone(); geometry.applyMatrix4(mesh.matrixWorld); return geometry; });
+      const mergedGeometry = BufferGeometryUtils.mergeGeometries(geometries, false);
+      geometries.forEach(geometry => geometry.dispose());
+      if (!mergedGeometry) { setStatus('Merge failed: incompatible mesh attributes'); return; }
+      const base = (selectedRef.current?.material ?? source[0].material) as THREE.MeshStandardMaterial;
+      const merged = new THREE.Mesh(mergedGeometry, base.clone());
+      merged.name = 'Merged Mesh';
+      merged.castShadow = true; merged.receiveShadow = true;
+      scene.add(merged);
+      source.forEach(mesh => {
+        scene.remove(mesh); mesh.geometry.dispose();
+        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        materials.forEach(material => { const mat = material as THREE.MeshStandardMaterial; mat.map?.dispose(); mat.dispose(); });
+      });
+      objectsRef.current = [merged]; selectedRef.current = merged;
+      setSelectedName(merged.name); setObjectCount(1); setStatus('Merged scene objects into one mesh');
+    } catch (error) { setStatus('Merge failed: ' + (error instanceof Error ? error.message : 'unknown error')); }
+  };
+
+  const exportGLB = async () => {
+    if (!objectsRef.current.length) { setStatus('Add an object before exporting'); return; }
+    try {
+      setStatus('Preparing GLB export…');
+      const { GLTFAdapter } = await import('./assets/formats/GLTFAdapter');
+      const data = await new GLTFAdapter().exportSceneOrObject(objectsRef.current, { binary: true, onlyVisible: true });
+      if (!(data instanceof ArrayBuffer)) throw new Error('Exporter did not return binary GLB data');
+      const url = URL.createObjectURL(new Blob([data], { type: 'model/gltf-binary' }));
+      const link = document.createElement('a'); link.href = url; link.download = 'blender-web-scene.glb'; link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setStatus('GLB exported successfully');
+    } catch (error) { setStatus('GLB export failed: ' + (error instanceof Error ? error.message : 'unknown error')); }
+  };
+
   const chooseColor = (next: string) => {
     setColor(next);
     colorRef.current = next;
@@ -318,7 +378,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><span className="brand-mark">◈</span><span>BLENDER<span className="brand-light">WEB</span></span><small>3D CREATOR</small></div>
         <nav className="top-menu"><button>File</button><button>Edit</button><button>Render</button><button>Window</button><button>Help</button></nav>
-        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={resetView}>Frame stage</button></div>
+        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={mergeObjects}>Merge meshes</button><button className="top-button" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
       </header>
 
       <section className="workspace">
@@ -357,14 +417,18 @@ export default function App() {
           <div className="outliner-row nested"><span>◉</span><span className="object-icon">▱</span><span>Stage</span></div>
           {objectsRef.current.map((mesh) => <div className={'outliner-row nested ' + (selectedName === mesh.name ? 'selected-row' : '')} key={mesh.uuid}><span>◉</span><span className="object-icon">◇</span><span>{mesh.name}</span></div>)}
           <div className="panel-divider" />
-          <div className="panel-heading">COLOR & MATERIAL <span>04</span></div>
+          <div className="panel-heading">MODELING <span>04</span></div>
+          <button className="model-action" onClick={mergeObjects}>Merge all shapes into one mesh</button>
+          <p className="panel-hint">Combine primitives for simple low-poly models, such as a sun.</p>
+          <div className="panel-divider" />
+          <div className="panel-heading">COLOR & MATERIAL <span>05</span></div>
           <label className="control-label">Active color</label>
           <div className="color-current"><input type="color" value={color} onChange={(e) => chooseColor(e.target.value)} /><span>{color.toUpperCase()}</span></div>
-          <div className="palette-grid">{PALETTE.map((swatch) => <button key={swatch} aria-label={'Choose ' + swatch} title={swatch} className={color.toLowerCase() === swatch ? 'swatch selected-swatch' : 'swatch'} style={{ background: swatch }} onClick={() => chooseColor(swatch)} />)}</div>
+          <div className="paint-picker"><button className="color-field" aria-label="Choose saturation and brightness" style={{ background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${hue},100%,50%))` }} onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)); const value = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)); chooseColor(hsvToHex(hue, saturation, value)); }} /><label className="hue-row">Hue<input aria-label="Hue" type="range" min="0" max="360" value={hue} onChange={(event) => { const next = Number(event.target.value); setHue(next); chooseColor(hsvToHex(next, 1, 1)); }} /></label><div className="palette-grid">{PALETTE.map((swatch) => <button key={swatch} aria-label={'Choose ' + swatch} title={swatch} className={color.toLowerCase() === swatch ? 'swatch selected-swatch' : 'swatch'} style={{ background: swatch }} onClick={() => chooseColor(swatch)} />)}</div></div>
           <div className="panel-divider" />
           <div className="panel-heading">SELECTION <span>05</span></div>
           <div className="selection-card"><span className="selection-glyph">◇</span><div><b>{selectedName}</b><small>{selectedName === 'Nothing selected' ? 'Click an object in the stage' : 'Mesh object · editable'}</small></div></div>
-          <p className="panel-hint">Select tool: click an object to apply the active color. Brush tool: paint strokes onto its surface.</p>
+          <p className="panel-hint">Select tool: click an object to apply color. Brush tool: drag to paint. Merge meshes combines current objects; GLB export saves the visible models.</p>
         </aside>
       </section>
       <footer className="statusbar"><span><i className="status-live" /> READY</span><span>BLENDER-WEB · INTERACTIVE 3D STAGE</span><span>Three.js · WebGL</span></footer>
