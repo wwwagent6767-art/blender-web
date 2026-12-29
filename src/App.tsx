@@ -370,9 +370,25 @@ export default function App() {
           if (chunks.length <= maxFaces) return chunks;
           return chunks;
         };
+        const previousOverlay = target.getObjectByName('__applied_text');
+        if (previousOverlay) {
+          target.remove(previousOverlay);
+          previousOverlay.traverse(child => {
+            if (child instanceof THREE.Mesh) {
+              child.geometry.dispose();
+              const oldMaterials = Array.isArray(child.material) ? child.material : [child.material];
+              oldMaterials.forEach(oldMaterial => {
+                const map = (oldMaterial as THREE.MeshBasicMaterial).map;
+                if (map) map.dispose();
+                oldMaterial.dispose();
+              });
+            }
+          });
+        }
+        target.userData.appliedTextTextures = [];
         target.updateMatrixWorld(true);
         let appliedFaces = 1;
-        if (target.geometry.type === 'BoxGeometry' && Array.isArray(target.material)) {
+        if (target.geometry.type === 'BoxGeometry') {
           const measureCanvas = document.createElement('canvas');
           const measure = measureCanvas.getContext('2d');
           if (measure) {
