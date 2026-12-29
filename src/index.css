@@ -579,7 +579,7 @@ button,.tool-button,.shape-button,.model-action,.paint-mode,.outliner-object{
   -webkit-tap-highlight-color:transparent;
   touch-action:manipulation;
 }
-input,select,textarea{font-size:16px}
+input,select,textarea{font-size:inherit}
 .viewport-canvas{touch-action:none}
 @media (pointer:coarse){
   button,.tool-button,.shape-button,.model-action,.paint-mode,.stage-controls button{
@@ -591,6 +591,7 @@ input,select,textarea{font-size:16px}
   .stage-controls::-webkit-scrollbar{display:none}
 }
 @media(max-width:850px){
+  input,select,textarea{font-size:16px}
   .topbar{padding-left:max(9px,env(safe-area-inset-left));padding-right:max(9px,env(safe-area-inset-right))}
   .workspace{min-height:0}
   .left-panel,.right-panel{-webkit-overflow-scrolling:touch}
