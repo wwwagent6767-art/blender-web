@@ -568,3 +568,6 @@ button:focus-visible,input:focus-visible {
 .mesh-workspace .model-action{margin:0}
 .mesh-workspace .mesh-accept{border-color:#5d9878;background:#294637;color:#d5ffe6}
 .mesh-workspace .mesh-accept:hover{background:#345944}
+
+
+.mesh-physics-note{padding:8px;border:1px solid #806a4b;border-radius:6px;background:#332f29;color:#d8c3a8;font-size:9px;line-height:1.55}
