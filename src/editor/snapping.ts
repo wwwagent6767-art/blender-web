@@ -126,8 +126,10 @@ export function computePivotPosition(
   mode: PivotMode,
   cursor3D: THREE.Vector3,
   active?: THREE.Object3D | null,
+  customPivot?: THREE.Vector3 | null,
 ): THREE.Vector3 {
   if (mode === 'cursor') return cursor3D.clone();
+  if (mode === 'custom' && customPivot) return customPivot.clone();
   if (objects.length === 0) return cursor3D.clone();
   if (mode === 'individual' && active) {
     active.updateWorldMatrix(true, false);

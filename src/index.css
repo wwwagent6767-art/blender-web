@@ -918,3 +918,39 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .outliner-flag { font-size: 9px; opacity: 0.85; }
 .outliner-eye-btn { border: 0; background: transparent; color: #9eaab9; font-size: 11px; padding: 2px 4px; border-radius: 3px; }
 .outliner-eye-btn:hover { background: #3d4756; color: #fff; }
+
+/* Advanced Object Management (Part 2) styles */
+.right-panel-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-bottom: 10px; padding: 3px; background: #191e26; border: 1px solid #394250; border-radius: 6px; }
+.right-panel-tabs button { padding: 5px 4px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #9eaab9; font-size: 9px; font-weight: 700; white-space: nowrap; }
+.right-panel-tabs button.active { background: #36404e; border-color: #6b7a8e; color: #fff; }
+.outliner-mini-btn { margin-left: auto; border: 1px solid #485465; background: #2c3440; color: #f0a06b; border-radius: 3px; padding: 0 5px; font-size: 10px; line-height: 1.4; }
+.collection-row { display: flex; align-items: center; gap: 3px; padding: 3px 6px 3px 10px; margin: 2px 0; border-radius: 4px; background: #272e38; border: 1px solid #39424f; font-size: 10px; }
+.collection-name-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; border: 0; background: transparent; color: #dce4ee; padding: 0; text-align: left; }
+.collection-name-btn small { margin-left: auto; color: #8c9aab; font-size: 9px; }
+.collection-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.part2-btn-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.part2-btn { padding: 5px 4px; border: 1px solid #465364; border-radius: 4px; background: #2b333f; color: #d5deea; font-size: 9px; font-weight: 650; white-space: nowrap; }
+.part2-btn:hover { border-color: #d18a5c; background: #374150; color: #fff; }
+.merge-dist-row { display: flex; align-items: center; gap: 5px; margin-top: 6px; }
+.merge-dist-row label { display: flex; align-items: center; gap: 4px; font-size: 9px; color: #a7b4c4; }
+.merge-dist-row input[type=number] { width: 54px; padding: 4px; border: 1px solid #465364; border-radius: 4px; background: #181e26; color: #edf2f8; font: 600 9px ui-monospace, monospace; }
+.stack-panel { display: flex; flex-direction: column; gap: 8px; }
+.stack-add-row { display: flex; gap: 5px; align-items: center; }
+.stack-add-row .stage-select { flex: 1; }
+.stack-card { padding: 8px; border: 1px solid #434f60; border-radius: 6px; background: #262d38; display: flex; flex-direction: column; gap: 6px; }
+.stack-card.stack-disabled { opacity: 0.55; }
+.stack-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; }
+.stack-card-head label { display: inline-flex; align-items: center; gap: 5px; color: #e6ecf4; }
+.stack-card-head input[type=checkbox] { accent-color: #e69a63; }
+.stack-card-actions { display: inline-flex; gap: 3px; }
+.stack-card-actions button, .danger-mini { border: 1px solid #495668; background: #2f3846; color: #cfd8e4; border-radius: 3px; padding: 1px 4px; font-size: 9px; }
+.stack-card-actions button:hover { border-color: #d18a5c; color: #fff; }
+.danger-mini:hover { border-color: #cf6b60 !important; color: #ffb9b0 !important; }
+.stack-params { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; font-size: 9px; color: #aab7c7; }
+.stack-params label { display: flex; flex-direction: column; gap: 3px; }
+.stack-params input[type=number] { width: 100%; box-sizing: border-box; padding: 4px; border: 1px solid #465364; border-radius: 4px; background: #181d25; color: #edf2f8; font: 600 10px ui-monospace, monospace; }
+.stack-params input[type=range] { width: 100%; accent-color: #e69a63; }
+.stack-check { flex-direction: row !important; align-items: center; gap: 4px !important; }
+.stack-check input[type=checkbox] { accent-color: #e69a63; }
+.stack-axis-row { grid-column: 1 / -1; display: flex; gap: 10px; }
+.limit-grid label { display: grid !important; grid-template-columns: 14px 36px minmax(0, 1fr); align-items: center; gap: 3px !important; }

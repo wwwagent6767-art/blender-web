@@ -48,13 +48,26 @@ import {
   toggleAxisLock,
 } from './editor/snapping';
 import type {
+  AlignMode,
   Axis,
   AxisLockState,
+  BooleanMode,
   ClipboardItem,
+  ConstraintType,
+  ModifierConfig,
+  ModifierType,
+  ObjectCollection,
+  ObjectConstraint,
   PivotMode,
   SnapSettings,
   TransformSnapshot,
 } from './editor/types';
+import { alignObjects, centerObjects, distributeObjects } from './editor/alignment';
+import { joinObjects, mergeVerticesByDistance, performBooleanOperation, separateLooseParts } from './editor/booleanOps';
+import { addConstraint, evaluateConstraints, getConstraints, removeConstraint, toggleConstraint, updateConstraint } from './editor/constraints';
+import { addMembersToCollection, createCollection, createGroupForObjects, reassignChildrenBeforeDelete, removeMembersFromCollection, reorderObjectInList, setParentKeepWorld, sortObjectsAsHierarchyTree, ungroupObjects, unparentKeepWorld } from './editor/hierarchy';
+import { addModifier, applyModifier, getModifiers, moveModifier, removeModifier, toggleModifier, updateModifierParams } from './editor/modifiers';
+import { setOriginToCenterOfMass, setOriginToCursor, setOriginToGeometry } from './editor/originOps';
 
 type ShapeKind = 'rectangle' | 'square' | 'circle' | 'ellipse' | 'triangle' | 'rightTriangle' | 'diamond' | 'pentagon' | 'hexagon' | 'octagon' | 'star' | 'arrow' | 'box' | 'sphere' | 'cylinder' | 'cone' | 'triangularPrism' | 'squarePyramid' | 'tetrahedron' | 'octahedron' | 'dodecahedron' | 'capsule';
 type ToolMode = 'select' | 'move' | 'rotate' | 'scale' | 'boxSelect' | 'circleSelect' | 'add' | 'brush' | 'text' | 'polygon';
@@ -225,12 +238,31 @@ export default function App() {
   useEffect(() => { uniformScaleRef.current = uniformScale; }, [uniformScale]);
   useEffect(() => { circleRadiusRef.current = circleRadius; }, [circleRadius]);
 
+  // --- Part 2: Advanced Object Management state & refs ---
+  const [rightTab, setRightTab] = useState<'scene' | 'modifiers' | 'constraints'>('scene');
+  const [collections, setCollections] = useState<ObjectCollection[]>([]);
+  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
+  const customPivotRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
+  const [customPivotText, setCustomPivotText] = useState('0.00, 0.00, 0.00');
+  const [alignToActive, setAlignToActive] = useState(true);
+  const [mergeThreshold, setMergeThreshold] = useState(0.01);
+  const [newModifierType, setNewModifierType] = useState<ModifierType>('bevel');
+  const [newConstraintType, setNewConstraintType] = useState<ConstraintType>('copyLocation');
+  const [activeModifiers, setActiveModifiers] = useState<ModifierConfig[]>([]);
+  const [activeConstraints, setActiveConstraints] = useState<ObjectConstraint[]>([]);
+
+  const syncPanelMetadata = useCallback((mesh: THREE.Mesh | null) => {
+    setActiveModifiers(mesh ? getModifiers(mesh) : []);
+    setActiveConstraints(mesh ? getConstraints(mesh) : []);
+  }, []);
+
   useEffect(() => { setDimensionDrafts({ length: inspector.length.toFixed(3), breadth: inspector.breadth.toFixed(3), height: inspector.height.toFixed(3) }); }, [inspector.length, inspector.breadth, inspector.height]);
   useEffect(() => { setLocDrafts({ x: transformState.loc.x.toFixed(3), y: transformState.loc.y.toFixed(3), z: transformState.loc.z.toFixed(3) }); }, [transformState.loc.x, transformState.loc.y, transformState.loc.z]);
   useEffect(() => { setRotDrafts({ x: transformState.rot.x.toFixed(1), y: transformState.rot.y.toFixed(1), z: transformState.rot.z.toFixed(1) }); }, [transformState.rot.x, transformState.rot.y, transformState.rot.z]);
   useEffect(() => { setScaleDrafts({ x: transformState.scale.x.toFixed(3), y: transformState.scale.y.toFixed(3), z: transformState.scale.z.toFixed(3) }); }, [transformState.scale.x, transformState.scale.y, transformState.scale.z]);
 
   const syncInspectorFromActive = useCallback((mesh: THREE.Mesh | null) => {
+    syncPanelMetadata(mesh);
     if (!mesh) {
       setSelectedName('Nothing selected');
       setNameDraft('');
@@ -481,7 +513,7 @@ export default function App() {
       transformControls.showX = lock.x;
       transformControls.showY = lock.y;
       transformControls.showZ = lock.z;
-      const pivotPos = computePivotPosition(unlockedSelected, pivotModeRef.current, cursor3DRef.current, selectionRef.current.active);
+      const pivotPos = computePivotPosition(unlockedSelected, pivotModeRef.current, cursor3DRef.current, selectionRef.current.active, customPivotRef.current);
       pivotProxy.position.copy(pivotPos);
       if (unlockedSelected.length === 1 && pivotModeRef.current !== 'cursor') {
         pivotProxy.quaternion.copy(unlockedSelected[0].quaternion);
@@ -616,6 +648,7 @@ export default function App() {
       if (!active || document.hidden) return;
       frame = requestAnimationFrame(render);
       controls.update();
+      evaluateConstraints(objectsRef.current);
       selectionHelpersRef.current.forEach((helper) => helper.update());
       const inspectorElement = inspectorElementRef.current;
       const selected = selectedRef.current;
@@ -1649,6 +1682,10 @@ export default function App() {
     if (candidates.some((m) => m.userData.mergeOwner)) { setStatus('Select the Boolean Union result to remove this object.'); return; }
     const targets = candidates.filter((m) => !m.userData.locked);
     if (targets.length === 0) { setStatus('Unlock object(s) before deleting.'); return; }
+    let reassignedCount = 0;
+    targets.forEach((t) => {
+      reassignedCount += reassignChildrenBeforeDelete(t, objectsRef.current, t.parent ?? scene).length;
+    });
     const cmd = new DeleteObjectsCommand(
       targets.length > 1 ? `Delete ${targets.length} objects` : `Delete ${targets[0].name}`,
       targets,
@@ -1656,7 +1693,12 @@ export default function App() {
       removeMeshesFromScene,
     );
     historyRef.current.execute(cmd);
-    setStatus(`Deleted ${targets.length} object${targets.length === 1 ? '' : 's'} (Ctrl+Z to undo)`);
+    bumpScene();
+    setStatus(
+      reassignedCount > 0
+        ? `Deleted ${targets.length} object(s); safely detached ${reassignedCount} child object(s)`
+        : `Deleted ${targets.length} object${targets.length === 1 ? '' : 's'} (Ctrl+Z to undo)`,
+    );
   };
 
   const copySelected = () => {
@@ -1938,6 +1980,406 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
+  // --- Part 2: Hierarchy & Collections handlers ---
+  const handleParentSelected = () => {
+    const { items, active } = selectionRef.current;
+    if (!active || items.length < 2) {
+      setStatus('Select 2+ objects (Shift+Click); the last selected becomes the parent.');
+      return;
+    }
+    let count = 0;
+    items.forEach((child) => {
+      if (child === active) return;
+      if (setParentKeepWorld(child, active)) count++;
+    });
+    bumpScene();
+    syncSelectionVisuals();
+    setStatus(`Parented ${count} object${count === 1 ? '' : 's'} to ${active.name}`);
+  };
+
+  const handleUnparentSelected = () => {
+    const scene = sceneRef.current;
+    if (!scene || selectionRef.current.items.length === 0) return;
+    let count = 0;
+    selectionRef.current.items.forEach((child) => {
+      if (unparentKeepWorld(child, scene)) count++;
+    });
+    bumpScene();
+    syncSelectionVisuals();
+    setStatus(`Unparented ${count} object${count === 1 ? '' : 's'} (world transform preserved)`);
+  };
+
+  const handleGroupSelected = () => {
+    const scene = sceneRef.current;
+    const members = selectionRef.current.items;
+    if (!scene || members.length === 0) {
+      setStatus('Select one or more objects to group.');
+      return;
+    }
+    const groupName = `Group ${objectsRef.current.filter((m) => m.userData.isGroup).length + 1}`;
+    const { group } = createGroupForObjects(members, scene, groupName);
+    objectsRef.current.push(group);
+    setObjectCount(objectsRef.current.length);
+    bumpScene();
+    applySelection(selectSingle(group), `Grouped ${members.length} object(s) under ${group.name}`);
+  };
+
+  const handleUngroupSelected = () => {
+    const scene = sceneRef.current;
+    const group = selectionRef.current.active;
+    if (!scene || !group) return;
+    const released = ungroupObjects(group, objectsRef.current, scene);
+    if (group.userData.isGroup) {
+      scene.remove(group);
+      objectsRef.current = objectsRef.current.filter((m) => m !== group);
+      group.geometry.dispose();
+      (Array.isArray(group.material) ? group.material : [group.material]).forEach((m) => m.dispose());
+      setObjectCount(objectsRef.current.length);
+      applySelection({ items: released, active: released[released.length - 1] ?? null }, `Ungrouped ${released.length} object(s)`);
+    } else {
+      bumpScene();
+      setStatus(`Released ${released.length} child object(s) from ${group.name}`);
+    }
+  };
+
+  const handleReorderObject = (mesh: THREE.Mesh, direction: -1 | 1) => {
+    objectsRef.current = reorderObjectInList(objectsRef.current, mesh, direction);
+    bumpScene();
+    setStatus(`Reordered ${mesh.name}`);
+  };
+
+  const handleCreateCollection = () => {
+    const col = createCollection();
+    setCollections((prev) => [...prev, col]);
+    setActiveCollectionId(col.id);
+    setStatus(`Created collection "${col.name}"`);
+  };
+
+  const handleAssignToCollection = (colId: string) => {
+    const ids = selectionRef.current.items.map((m) => m.uuid);
+    if (ids.length === 0) { setStatus('Select object(s) to assign to the collection.'); return; }
+    setCollections((prev) => addMembersToCollection(prev, colId, ids));
+    setStatus(`Assigned ${ids.length} object(s) to collection`);
+  };
+
+  const handleToggleCollectionVisibility = (colId: string) => {
+    setCollections((prev) => prev.map((col) => {
+      if (col.id !== colId) return col;
+      const nextVis = !col.visible;
+      const idSet = new Set(col.memberIds);
+      objectsRef.current.forEach((m) => { if (idSet.has(m.uuid)) m.visible = nextVis; });
+      syncSelectionVisuals();
+      bumpScene();
+      return { ...col, visible: nextVis };
+    }));
+  };
+
+  const handleToggleCollectionLock = (colId: string) => {
+    setCollections((prev) => prev.map((col) => {
+      if (col.id !== colId) return col;
+      const nextLock = !col.locked;
+      const idSet = new Set(col.memberIds);
+      objectsRef.current.forEach((m) => { if (idSet.has(m.uuid)) m.userData.locked = nextLock; });
+      syncInspectorFromActive(selectionRef.current.active);
+      bumpScene();
+      return { ...col, locked: nextLock };
+    }));
+  };
+
+  const handleDeleteCollection = (colId: string) => {
+    setCollections((prev) => prev.filter((c) => c.id !== colId));
+    if (activeCollectionId === colId) setActiveCollectionId(null);
+    setStatus('Collection removed (objects kept in scene)');
+  };
+
+  // --- Part 2: Boolean & Combine handlers ---
+  const runBooleanOp = (mode: BooleanMode) => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    const sources = selectionRef.current.items.length >= 2
+      ? selectionRef.current.items
+      : objectsRef.current.filter((m) => !m.userData.isText && !m.userData.isGroup);
+    try {
+      const { mesh: resultMesh, label } = performBooleanOperation(sources, mode);
+      scene.add(resultMesh);
+      const sourceSet = new Set(sources);
+      sources.forEach((m) => {
+        reassignChildrenBeforeDelete(m, objectsRef.current, scene);
+        scene.remove(m);
+      });
+      objectsRef.current = objectsRef.current.filter((m) => !sourceSet.has(m)).concat(resultMesh);
+      historyRef.current.push(
+        new BatchCommand(label, [
+          new DeleteObjectsCommand(`Remove ${label} inputs`, sources, addMeshesToScene, removeMeshesFromScene),
+          new CreateObjectsCommand(`Add ${label}`, [resultMesh], addMeshesToScene, removeMeshesFromScene, true),
+        ]),
+      );
+      setObjectCount(objectsRef.current.length);
+      setMeshTabAvailable(true);
+      bumpScene();
+      applySelection(selectSingle(resultMesh), `${label} completed (${sources.length} inputs)`);
+    } catch (err) {
+      setStatus(`Boolean ${mode} failed: ${err instanceof Error ? err.message : 'invalid geometry'}`);
+    }
+  };
+
+  const handleJoinSelected = () => {
+    const scene = sceneRef.current;
+    const sources = selectionRef.current.items;
+    if (!scene) return;
+    try {
+      const joined = joinObjects(sources);
+      scene.add(joined);
+      const sourceSet = new Set(sources);
+      sources.forEach((m) => {
+        reassignChildrenBeforeDelete(m, objectsRef.current, scene);
+        scene.remove(m);
+      });
+      objectsRef.current = objectsRef.current.filter((m) => !sourceSet.has(m)).concat(joined);
+      historyRef.current.push(
+        new BatchCommand(`Join ${sources.length} objects`, [
+          new DeleteObjectsCommand('Remove joined inputs', sources, addMeshesToScene, removeMeshesFromScene),
+          new CreateObjectsCommand('Add joined mesh', [joined], addMeshesToScene, removeMeshesFromScene, true),
+        ]),
+      );
+      setObjectCount(objectsRef.current.length);
+      bumpScene();
+      applySelection(selectSingle(joined), `Joined ${sources.length} objects into ${joined.name}`);
+    } catch (err) {
+      setStatus(`Join failed: ${err instanceof Error ? err.message : 'unsupported geometry'}`);
+    }
+  };
+
+  const handleSeparateSelected = () => {
+    const scene = sceneRef.current;
+    const source = selectionRef.current.active;
+    if (!scene || !source) return;
+    try {
+      const parts = separateLooseParts(source);
+      parts.forEach((p) => scene.add(p));
+      scene.remove(source);
+      objectsRef.current = objectsRef.current.filter((m) => m !== source).concat(parts);
+      historyRef.current.push(
+        new BatchCommand(`Separate ${source.name}`, [
+          new DeleteObjectsCommand(`Remove ${source.name}`, [source], addMeshesToScene, removeMeshesFromScene),
+          new CreateObjectsCommand(`Add ${parts.length} parts`, parts, addMeshesToScene, removeMeshesFromScene, true),
+        ]),
+      );
+      setObjectCount(objectsRef.current.length);
+      bumpScene();
+      applySelection({ items: parts, active: parts[parts.length - 1] ?? null }, `Separated into ${parts.length} loose parts`);
+    } catch (err) {
+      setStatus(`Separate failed: ${err instanceof Error ? err.message : 'no loose parts'}`);
+    }
+  };
+
+  const handleMergeByDistance = () => {
+    const mesh = selectionRef.current.active;
+    if (!mesh || mesh.userData.locked || mesh.userData.isText || mesh.userData.isGroup) {
+      setStatus('Select an unlocked solid mesh for Merge by Distance.');
+      return;
+    }
+    const prevTransform = captureTransform(mesh);
+    const { previousGeometry, beforeCount, afterCount, removedCount } = mergeVerticesByDistance(mesh, mergeThreshold);
+    historyRef.current.push(
+      new ApplyTransformCommand(`Merge by Distance (${mesh.name})`, mesh, previousGeometry, prevTransform, () => {
+        syncInspectorFromActive(selectionRef.current.active);
+        syncSelectionVisuals();
+      }),
+    );
+    syncInspectorFromActive(mesh);
+    syncSelectionVisuals();
+    setStatus(`Merged by distance (${mergeThreshold}): ${beforeCount} → ${afterCount} vertices (${removedCount} removed)`);
+  };
+
+  // --- Part 2: Alignment & Distribution handlers ---
+  const handleAlign = (axis: Axis, mode: AlignMode) => {
+    const targets = selectionRef.current.items.filter((m) => !m.userData.locked);
+    if (targets.length === 0) return;
+    const beforeMap = targets.map((m) => ({ m, before: captureTransform(m) }));
+    alignObjects(targets, axis, mode, alignToActive && targets.length > 1 ? selectionRef.current.active : null);
+    const entries = beforeMap
+      .map(({ m, before }) => ({ object: m, before, after: captureTransform(m) }))
+      .filter((e) => !transformsEqual(e.before, e.after));
+    if (entries.length > 0) {
+      historyRef.current.push(new TransformCommand(`Align ${axis.toUpperCase()} (${mode})`, entries, () => { syncInspectorFromActive(selectionRef.current.active); syncSelectionVisuals(); }));
+    }
+    syncInspectorFromActive(selectionRef.current.active);
+    syncSelectionVisuals();
+    setStatus(`Aligned ${targets.length} object(s) ${mode} on ${axis.toUpperCase()}`);
+  };
+
+  const handleCenterObjects = (axes: { x?: boolean; y?: boolean; z?: boolean }) => {
+    const targets = selectionRef.current.items.filter((m) => !m.userData.locked);
+    if (targets.length === 0) return;
+    const beforeMap = targets.map((m) => ({ m, before: captureTransform(m) }));
+    centerObjects(targets, axes, new THREE.Vector3(0, 0, 0));
+    const entries = beforeMap
+      .map(({ m, before }) => ({ object: m, before, after: captureTransform(m) }))
+      .filter((e) => !transformsEqual(e.before, e.after));
+    if (entries.length > 0) {
+      historyRef.current.push(new TransformCommand('Center Objects', entries, () => { syncInspectorFromActive(selectionRef.current.active); syncSelectionVisuals(); }));
+    }
+    syncInspectorFromActive(selectionRef.current.active);
+    syncSelectionVisuals();
+    setStatus(`Centered ${targets.length} object(s)`);
+  };
+
+  const handleDistribute = (axis: Axis, mode: 'centers' | 'equalSpacing') => {
+    const targets = selectionRef.current.items.filter((m) => !m.userData.locked);
+    if (targets.length < 3) {
+      setStatus('Select at least 3 unlocked objects to distribute.');
+      return;
+    }
+    const beforeMap = targets.map((m) => ({ m, before: captureTransform(m) }));
+    distributeObjects(targets, axis, mode);
+    const entries = beforeMap
+      .map(({ m, before }) => ({ object: m, before, after: captureTransform(m) }))
+      .filter((e) => !transformsEqual(e.before, e.after));
+    if (entries.length > 0) {
+      historyRef.current.push(new TransformCommand(`Distribute ${axis.toUpperCase()}`, entries, () => { syncInspectorFromActive(selectionRef.current.active); syncSelectionVisuals(); }));
+    }
+    syncInspectorFromActive(selectionRef.current.active);
+    syncSelectionVisuals();
+    setStatus(`Distributed ${targets.length} objects (${mode === 'equalSpacing' ? 'equal spacing' : 'centers'}) on ${axis.toUpperCase()}`);
+  };
+
+  // --- Part 2: Origin & Custom Pivot handlers ---
+  const handleSetOrigin = (kind: 'geometry' | 'mass' | 'cursor') => {
+    const mesh = selectionRef.current.active;
+    if (!mesh || mesh.userData.locked || mesh.userData.isText || mesh.userData.isGroup) {
+      setStatus('Select an unlocked solid mesh to change its origin.');
+      return;
+    }
+    const result =
+      kind === 'geometry'
+        ? setOriginToGeometry(mesh)
+        : kind === 'mass'
+          ? setOriginToCenterOfMass(mesh)
+          : setOriginToCursor(mesh, cursor3DRef.current);
+    historyRef.current.push(
+      new ApplyTransformCommand(`Origin to ${kind}`, mesh, result.previousGeometry, result.previousTransform, () => {
+        syncInspectorFromActive(selectionRef.current.active);
+        syncSelectionVisuals();
+      }),
+    );
+    syncInspectorFromActive(mesh);
+    syncSelectionVisuals();
+    setStatus(`Origin moved to ${kind} without shifting visible mesh`);
+  };
+
+  const handleSetCustomPivotFromCursor = () => {
+    customPivotRef.current.copy(cursor3DRef.current);
+    setCustomPivotText(`${customPivotRef.current.x.toFixed(2)}, ${customPivotRef.current.y.toFixed(2)}, ${customPivotRef.current.z.toFixed(2)}`);
+    setPivotMode('custom');
+    syncGizmoRef.current();
+    setStatus('Custom Pivot set from 3D Cursor');
+  };
+
+  const handleApplyCustomPivotText = () => {
+    const parts = customPivotText.split(',').map((s) => Number(s.trim()));
+    if (parts.length === 3 && parts.every(Number.isFinite)) {
+      customPivotRef.current.set(parts[0], parts[1], parts[2]);
+      setPivotMode('custom');
+      syncGizmoRef.current();
+      setStatus(`Custom Pivot set to (${parts[0].toFixed(2)}, ${parts[1].toFixed(2)}, ${parts[2].toFixed(2)})`);
+    } else {
+      setCustomPivotText(`${customPivotRef.current.x.toFixed(2)}, ${customPivotRef.current.y.toFixed(2)}, ${customPivotRef.current.z.toFixed(2)}`);
+    }
+  };
+
+  // --- Part 2: Modifier Stack handlers ---
+  const handleAddModifier = () => {
+    const mesh = selectionRef.current.active;
+    if (!mesh || mesh.userData.isText || mesh.userData.isGroup) {
+      setStatus('Select a solid mesh to add a modifier.');
+      return;
+    }
+    const mod = addModifier(mesh, newModifierType);
+    syncPanelMetadata(mesh);
+    syncInspectorFromActive(mesh);
+    syncSelectionVisuals();
+    setStatus(`Added ${mod.name} modifier (non-destructive)`);
+  };
+
+  const handleRemoveModifier = (id: string) => {
+    const mesh = selectionRef.current.active;
+    if (!mesh) return;
+    removeModifier(mesh, id);
+    syncPanelMetadata(mesh);
+    syncInspectorFromActive(mesh);
+    syncSelectionVisuals();
+    setStatus('Modifier removed; source geometry restored');
+  };
+
+  const handleToggleModifier = (id: string) => {
+    const mesh = selectionRef.current.active;
+    if (!mesh) return;
+    toggleModifier(mesh, id);
+    syncPanelMetadata(mesh);
+    syncSelectionVisuals();
+  };
+
+  const handleMoveModifier = (id: string, dir: -1 | 1) => {
+    const mesh = selectionRef.current.active;
+    if (!mesh) return;
+    moveModifier(mesh, id, dir);
+    syncPanelMetadata(mesh);
+    syncSelectionVisuals();
+  };
+
+  const handleUpdateModifierParams = (id: string, patch: Record<string, number | boolean>) => {
+    const mesh = selectionRef.current.active;
+    if (!mesh) return;
+    updateModifierParams(mesh, id, patch);
+    syncPanelMetadata(mesh);
+    syncSelectionVisuals();
+  };
+
+  const handleApplyModifier = (id: string) => {
+    const mesh = selectionRef.current.active;
+    if (!mesh) return;
+    applyModifier(mesh, id);
+    syncPanelMetadata(mesh);
+    syncInspectorFromActive(mesh);
+    syncSelectionVisuals();
+    setStatus('Modifier applied to base geometry');
+  };
+
+  // --- Part 2: Constraints handlers ---
+  const handleAddConstraint = () => {
+    const mesh = selectionRef.current.active;
+    if (!mesh) { setStatus('Select an object to add a constraint.'); return; }
+    const cst = addConstraint(mesh, newConstraintType);
+    syncPanelMetadata(mesh);
+    setStatus(`Added ${cst.name} constraint`);
+  };
+
+  const handleRemoveConstraint = (id: string) => {
+    const mesh = selectionRef.current.active;
+    if (!mesh) return;
+    removeConstraint(mesh, id);
+    syncPanelMetadata(mesh);
+    setStatus('Constraint removed');
+  };
+
+  const handleToggleConstraint = (id: string) => {
+    const mesh = selectionRef.current.active;
+    if (!mesh) return;
+    toggleConstraint(mesh, id);
+    syncPanelMetadata(mesh);
+  };
+
+  const handleUpdateConstraint = (id: string, patch: Partial<ObjectConstraint>) => {
+    const mesh = selectionRef.current.active;
+    if (!mesh) return;
+    updateConstraint(mesh, id, patch);
+    evaluateConstraints(objectsRef.current);
+    syncPanelMetadata(mesh);
+    syncInspectorFromActive(mesh);
+    syncSelectionVisuals();
+  };
+
   const saveSceneFile = () => {
     const records = objectsRef.current.map(mesh => {
       const material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
@@ -2183,6 +2625,7 @@ export default function App() {
                 <option value="median">Pivot: Median</option>
                 <option value="individual">Pivot: Individual</option>
                 <option value="cursor">Pivot: 3D Cursor</option>
+                <option value="custom">Pivot: Custom</option>
               </select>
               <button
                 className={snapSettings.enabled ? 'control-active snap-active' : ''}
@@ -2342,74 +2785,289 @@ export default function App() {
         </section>
 
         <aside className={"right-panel " + (mobileInspectorOpen ? "inspector-open" : "")}>
-          {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select the merged result or one of its source parts'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><label className="mesh-vector-toggle"><input type="checkbox" checked={showMeshVectorPoints} onChange={event=>setShowMeshVectorPoints(event.target.checked)}/> <span><b>Mesh Vector Points</b><small>Show draggable corners, edge midpoints and face points</small></span></label><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
-          <div className="panel-heading">SCENE OUTLINER <span>{objectCount}</span></div>
-          <div className="outliner-selection-bar">
-            <button onClick={handleSelectAll} title="Select All (A)">All</button>
-            <button onClick={handleDeselectAll} title="Deselect All (Alt+A)">None</button>
-            <button onClick={handleInvertSelection} title="Invert Selection (Ctrl+I)">Invert</button>
-            <button onClick={showAllObjects} title="Show All Hidden (Alt+H)">Show All</button>
+          <div className="right-panel-tabs">
+            <button className={rightTab === 'scene' ? 'active' : ''} onClick={() => setRightTab('scene')}>Scene</button>
+            <button className={rightTab === 'modifiers' ? 'active' : ''} onClick={() => setRightTab('modifiers')}>Modifiers{activeModifiers.length > 0 ? ` (${activeModifiers.length})` : ''}</button>
+            <button className={rightTab === 'constraints' ? 'active' : ''} onClick={() => setRightTab('constraints')}>Constraints{activeConstraints.length > 0 ? ` (${activeConstraints.length})` : ''}</button>
           </div>
-          <div className="outliner-row"><span>▾</span><span className="collection-icon">▰</span><b>Scene Collection</b></div>
-          <div className="outliner-row nested"><span>◉</span><span className="object-icon">▱</span><span>Stage</span></div>
-          {objectsRef.current.length === 0 ? <p className="outliner-empty">No objects yet. Choose a primitive, then click the 3D stage.</p> : objectsRef.current.map((mesh) => {
-            const isActive = selectionRef.current.active === mesh;
-            const isSelected = selectedIds.includes(mesh.uuid);
-            return (
-              <div
-                className={'outliner-row nested outliner-object ' + (isActive ? 'selected-row' : isSelected ? 'multi-selected-row' : '')}
-                key={mesh.uuid}
-              >
-                <button
-                  type="button"
-                  className="outliner-select-btn"
-                  onClick={(event) => {
-                    if (mergeQueueRef.current.length && !mesh.userData.isText && !mergeQueueRef.current.includes(mesh)) {
-                      pendingMergeRef.current = mesh;
-                      setMergePrompt({ first: mergeQueueRef.current.map((m) => m.name).join(', '), second: mesh.name });
-                    }
-                    if (event.shiftKey) {
-                      const next = toggleSelection(selectionRef.current, mesh);
-                      applySelection(next, `${next.items.length} object${next.items.length === 1 ? '' : 's'} selected`);
-                    } else {
-                      applySelection(selectSingle(mesh), 'Selected ' + mesh.name);
-                    }
-                  }}
-                >
-                  <span>◉</span>
-                  <span className="object-icon">◇</span>
-                  <span className={'outliner-name ' + (!mesh.visible ? 'hidden-object' : '')}>{mesh.name}</span>
-                </button>
-                {Boolean(mesh.userData.locked) && <span className="outliner-flag" title="Locked">🔒</span>}
-                <button
-                  type="button"
-                  className="outliner-eye-btn"
-                  onClick={(e) => { e.stopPropagation(); toggleObjectVisibility(mesh); }}
-                  title={mesh.visible ? 'Hide object' : 'Show object'}
-                >
-                  {mesh.visible ? '👁' : '◌'}
-                </button>
+
+          {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select the merged result or one of its source parts'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><label className="mesh-vector-toggle"><input type="checkbox" checked={showMeshVectorPoints} onChange={event=>setShowMeshVectorPoints(event.target.checked)}/> <span><b>Mesh Vector Points</b><small>Show draggable corners, edge midpoints and face points</small></span></label><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
+
+          {rightTab === 'scene' && (
+            <>
+              <div className="panel-heading">SCENE OUTLINER <span>{objectCount}</span></div>
+              <div className="outliner-selection-bar">
+                <button onClick={handleSelectAll} title="Select All (A)">All</button>
+                <button onClick={handleDeselectAll} title="Deselect All (Alt+A)">None</button>
+                <button onClick={handleInvertSelection} title="Invert Selection (Ctrl+I)">Invert</button>
+                <button onClick={showAllObjects} title="Show All Hidden (Alt+H)">Show All</button>
               </div>
-            );
-          })}
-          <div className="panel-divider" />
-          <div className="panel-heading">MODELING <span>04</span></div>
-          <button className="model-action" onClick={() => mergeObjects()}>Boolean Union (fuse solids)</button>
-          <p className="panel-hint">Combine primitives for simple low-poly models, such as a sun.</p>
-          <div className="panel-divider" />
-          <div className="panel-heading">COLOR & MATERIAL <span>05</span></div>
-          <div className="panel-heading">ACTIVE MATERIAL COLOR</div>
-          <div className="color-current"><span className="color-current-chip" style={{ background: color }} /><span>{color.toUpperCase()}</span><button className="choose-color-trigger" aria-expanded={showColorPicker} onClick={() => setShowColorPicker(v => !v)}>{showColorPicker ? 'Close' : 'Choose Color'}</button></div>
-          {showColorPicker && <div className="paint-picker color-picker-popover">
-            <div className="color-picker-head"><span>COLOR PICKER</span><input aria-label="Precise color selection" type="color" value={color} onChange={e => chooseColor(e.target.value)} /></div>
-            <button type="button" className="color-field" aria-label="Choose saturation and brightness" style={{ background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${hue},100%,50%))` }} onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); const rect = event.currentTarget.getBoundingClientRect(); const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)); const value = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)); chooseColor(hsvToHex(hue, saturation, value)); }} onPointerMove={event => { if (event.buttons !== 1) return; const rect = event.currentTarget.getBoundingClientRect(); const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)); const value = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)); chooseColor(hsvToHex(hue, saturation, value)); }} />
-            <label className="hue-row">HUE <input aria-label="Hue" type="range" min="0" max="360" value={hue} onChange={event => { const next = Number(event.target.value); setHue(next); chooseColor(hsvToHex(next, 1, 1)); }} /></label>
-            <div className="color-picker-foot"><span>Selected color</span><code>{color.toUpperCase()}</code></div>
-          </div>}
-          <div className="panel-divider" />
-          <div className="panel-heading">SELECTION <span>07</span></div>
-          <div className="selection-card"><span className="selection-glyph">◇</span><div><b>{selectedName}</b><small>{selectedName === 'Nothing selected' ? 'Click an object in the stage' : isTextSelected ? 'Text object · editable' : 'Mesh object · editable'}</small></div></div>
-          <p className="panel-hint">Select tool: click an object to inspect it. Brush tool: drag to paint. Boolean Union fuses overlapping solids; GLB export saves visible models.</p>
+              <div className="outliner-selection-bar">
+                <button onClick={handleParentSelected} title="Parent selected to active object">Parent</button>
+                <button onClick={handleUnparentSelected} title="Unparent keeping world transform">Unparent</button>
+                <button onClick={handleGroupSelected} title="Group selected objects">Group</button>
+                <button onClick={handleUngroupSelected} title="Ungroup active group">Ungroup</button>
+              </div>
+
+              <div className="outliner-row">
+                <span>▾</span>
+                <span className="collection-icon">▰</span>
+                <b>Scene Collection</b>
+                <button type="button" className="outliner-mini-btn" onClick={handleCreateCollection} title="New Collection">＋</button>
+              </div>
+              {collections.map((col) => (
+                <div key={col.id} className="collection-row">
+                  <button type="button" className="collection-name-btn" onClick={() => setActiveCollectionId(col.id)} title="Click to select collection">
+                    <span className="collection-dot" style={{ background: col.color }} />
+                    <span>{col.name}</span>
+                    <small>{col.memberIds.length}</small>
+                  </button>
+                  <button type="button" className="outliner-eye-btn" onClick={() => handleAssignToCollection(col.id)} title="Assign selected to collection">＋</button>
+                  <button type="button" className="outliner-eye-btn" onClick={() => handleToggleCollectionLock(col.id)} title={col.locked ? 'Unlock collection' : 'Lock collection'}>{col.locked ? '🔒' : '🔓'}</button>
+                  <button type="button" className="outliner-eye-btn" onClick={() => handleToggleCollectionVisibility(col.id)} title={col.visible ? 'Hide collection' : 'Show collection'}>{col.visible ? '👁' : '◌'}</button>
+                  <button type="button" className="outliner-eye-btn" onClick={() => handleDeleteCollection(col.id)} title="Remove collection">✕</button>
+                </div>
+              ))}
+              <div className="outliner-row nested"><span>◉</span><span className="object-icon">▱</span><span>Stage</span></div>
+              {objectsRef.current.length === 0 ? <p className="outliner-empty">No objects yet. Choose a primitive, then click the 3D stage.</p> : sortObjectsAsHierarchyTree(objectsRef.current).map(({ mesh, depth }) => {
+                const isActive = selectionRef.current.active === mesh;
+                const isSelected = selectedIds.includes(mesh.uuid);
+                return (
+                  <div
+                    className={'outliner-row nested outliner-object ' + (isActive ? 'selected-row' : isSelected ? 'multi-selected-row' : '')}
+                    style={{ paddingLeft: `${14 + depth * 14}px` }}
+                    key={mesh.uuid}
+                  >
+                    <button
+                      type="button"
+                      className="outliner-select-btn"
+                      onClick={(event) => {
+                        if (mergeQueueRef.current.length && !mesh.userData.isText && !mergeQueueRef.current.includes(mesh)) {
+                          pendingMergeRef.current = mesh;
+                          setMergePrompt({ first: mergeQueueRef.current.map((m) => m.name).join(', '), second: mesh.name });
+                        }
+                        if (event.shiftKey) {
+                          const next = toggleSelection(selectionRef.current, mesh);
+                          applySelection(next, `${next.items.length} object${next.items.length === 1 ? '' : 's'} selected`);
+                        } else {
+                          applySelection(selectSingle(mesh), 'Selected ' + mesh.name);
+                        }
+                      }}
+                    >
+                      <span>{depth > 0 ? '└' : '◉'}</span>
+                      <span className="object-icon">{mesh.userData.isGroup ? '▣' : '◇'}</span>
+                      <span className={'outliner-name ' + (!mesh.visible ? 'hidden-object' : '')}>{mesh.name}</span>
+                    </button>
+                    <button type="button" className="outliner-eye-btn" onClick={(e) => { e.stopPropagation(); handleReorderObject(mesh, -1); }} title="Move up">▲</button>
+                    <button type="button" className="outliner-eye-btn" onClick={(e) => { e.stopPropagation(); handleReorderObject(mesh, 1); }} title="Move down">▼</button>
+                    {Boolean(mesh.userData.locked) && <span className="outliner-flag" title="Locked">🔒</span>}
+                    <button
+                      type="button"
+                      className="outliner-eye-btn"
+                      onClick={(e) => { e.stopPropagation(); toggleObjectVisibility(mesh); }}
+                      title={mesh.visible ? 'Hide object' : 'Show object'}
+                    >
+                      {mesh.visible ? '👁' : '◌'}
+                    </button>
+                  </div>
+                );
+              })}
+
+              <div className="panel-divider" />
+              <div className="panel-heading">BOOLEAN & COMBINE <span>04</span></div>
+              <div className="part2-btn-grid">
+                <button className="part2-btn" onClick={() => runBooleanOp('union')} title="Boolean Union">Union</button>
+                <button className="part2-btn" onClick={() => runBooleanOp('difference')} title="Subtract remaining selected from first">Difference</button>
+                <button className="part2-btn" onClick={() => runBooleanOp('intersect')} title="Boolean Intersect">Intersect</button>
+                <button className="part2-btn" onClick={handleJoinSelected} title="Join selected into one multi-material mesh">Join</button>
+                <button className="part2-btn" onClick={handleSeparateSelected} title="Separate loose disconnected parts">Separate</button>
+                <button className="part2-btn" onClick={() => mergeObjects()} title="Legacy CSG Union preserving source parts">CSG+Edit</button>
+              </div>
+              <div className="merge-dist-row">
+                <label>Weld dist<input type="number" min="0.001" max="5" step="0.005" value={mergeThreshold} onChange={(e) => setMergeThreshold(Math.max(0.001, Number(e.target.value) || 0.01))} /></label>
+                <button className="part2-btn" onClick={handleMergeByDistance}>Merge by Distance</button>
+              </div>
+
+              <div className="panel-divider" />
+              <div className="panel-heading">ALIGN & DISTRIBUTE <span>05</span></div>
+              <label className="uniform-toggle" style={{ marginBottom: 6 }}>
+                <input type="checkbox" checked={alignToActive} onChange={(e) => setAlignToActive(e.target.checked)} /> Align to Active Object
+              </label>
+              <div className="part2-btn-grid">
+                <button className="part2-btn" onClick={() => handleAlign('x', 'min')}>Left</button>
+                <button className="part2-btn" onClick={() => handleAlign('x', 'center')}>Center X</button>
+                <button className="part2-btn" onClick={() => handleAlign('x', 'max')}>Right</button>
+                <button className="part2-btn" onClick={() => handleAlign('y', 'max')}>Top</button>
+                <button className="part2-btn" onClick={() => handleAlign('y', 'center')}>Center Y</button>
+                <button className="part2-btn" onClick={() => handleAlign('y', 'min')}>Bottom</button>
+                <button className="part2-btn" onClick={() => handleAlign('z', 'min')}>Back</button>
+                <button className="part2-btn" onClick={() => handleAlign('z', 'center')}>Center Z</button>
+                <button className="part2-btn" onClick={() => handleAlign('z', 'max')}>Front</button>
+              </div>
+              <div className="part2-btn-grid" style={{ marginTop: 4 }}>
+                <button className="part2-btn" onClick={() => handleCenterObjects({ x: true, y: false, z: true })}>Center Stage</button>
+                <button className="part2-btn" onClick={() => handleDistribute('x', 'centers')}>Dist X</button>
+                <button className="part2-btn" onClick={() => handleDistribute('x', 'equalSpacing')}>Space X</button>
+              </div>
+
+              <div className="panel-divider" />
+              <div className="panel-heading">ORIGIN & PIVOT <span>06</span></div>
+              <div className="part2-btn-grid">
+                <button className="part2-btn" onClick={() => handleSetOrigin('geometry')}>To Geom</button>
+                <button className="part2-btn" onClick={() => handleSetOrigin('mass')}>To CoM</button>
+                <button className="part2-btn" onClick={() => handleSetOrigin('cursor')}>To Cursor</button>
+              </div>
+              <div className="merge-dist-row" style={{ marginTop: 5 }}>
+                <input className="floating-name-input" aria-label="Custom pivot coordinates" value={customPivotText} onChange={(e) => setCustomPivotText(e.target.value)} onBlur={handleApplyCustomPivotText} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} title="x, y, z" />
+                <button className="part2-btn" onClick={handleSetCustomPivotFromCursor} title="Set Custom Pivot to 3D Cursor">Use Cursor</button>
+              </div>
+
+              <div className="panel-divider" />
+              <div className="panel-heading">COLOR & MATERIAL <span>07</span></div>
+              <div className="color-current"><span className="color-current-chip" style={{ background: color }} /><span>{color.toUpperCase()}</span><button className="choose-color-trigger" aria-expanded={showColorPicker} onClick={() => setShowColorPicker(v => !v)}>{showColorPicker ? 'Close' : 'Choose Color'}</button></div>
+              {showColorPicker && <div className="paint-picker color-picker-popover">
+                <div className="color-picker-head"><span>COLOR PICKER</span><input aria-label="Precise color selection" type="color" value={color} onChange={e => chooseColor(e.target.value)} /></div>
+                <button type="button" className="color-field" aria-label="Choose saturation and brightness" style={{ background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${hue},100%,50%))` }} onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); const rect = event.currentTarget.getBoundingClientRect(); const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)); const value = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)); chooseColor(hsvToHex(hue, saturation, value)); }} onPointerMove={event => { if (event.buttons !== 1) return; const rect = event.currentTarget.getBoundingClientRect(); const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)); const value = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)); chooseColor(hsvToHex(hue, saturation, value)); }} />
+                <label className="hue-row">HUE <input aria-label="Hue" type="range" min="0" max="360" value={hue} onChange={event => { const next = Number(event.target.value); setHue(next); chooseColor(hsvToHex(next, 1, 1)); }} /></label>
+                <div className="color-picker-foot"><span>Selected color</span><code>{color.toUpperCase()}</code></div>
+              </div>}
+              <div className="panel-divider" />
+              <div className="selection-card"><span className="selection-glyph">◇</span><div><b>{selectedName}</b><small>{selectedName === 'Nothing selected' ? 'Click an object in the stage' : isTextSelected ? 'Text object · editable' : 'Mesh object · editable'}</small></div></div>
+            </>
+          )}
+
+          {rightTab === 'modifiers' && (
+            <div className="stack-panel">
+              <div className="panel-heading">MODIFIER STACK <span>{activeModifiers.length}</span></div>
+              <p className="panel-hint">Non-destructive modifiers keep source geometry intact until explicitly applied.</p>
+              <div className="stack-add-row">
+                <select className="stage-select" value={newModifierType} onChange={(e) => setNewModifierType(e.target.value as ModifierType)}>
+                  <option value="bevel">Bevel</option>
+                  <option value="solidify">Solidify</option>
+                  <option value="subdivision">Subdivision Surface</option>
+                  <option value="array">Array</option>
+                  <option value="mirror">Mirror</option>
+                </select>
+                <button className="part2-btn" onClick={handleAddModifier}>＋ Add</button>
+              </div>
+              {!selectedRef.current ? (
+                <p className="outliner-empty">Select a solid mesh object to manage modifiers.</p>
+              ) : activeModifiers.length === 0 ? (
+                <p className="outliner-empty">No modifiers on {selectedName}.</p>
+              ) : (
+                activeModifiers.map((mod) => (
+                  <div key={mod.id} className={'stack-card ' + (!mod.enabled ? 'stack-disabled' : '')}>
+                    <div className="stack-card-head">
+                      <label><input type="checkbox" checked={mod.enabled} onChange={() => handleToggleModifier(mod.id)} /> <b>{mod.name}</b></label>
+                      <div className="stack-card-actions">
+                        <button onClick={() => handleMoveModifier(mod.id, -1)} title="Move up">▲</button>
+                        <button onClick={() => handleMoveModifier(mod.id, 1)} title="Move down">▼</button>
+                        <button onClick={() => handleApplyModifier(mod.id)} title="Apply modifier">Apply</button>
+                        <button className="danger-mini" onClick={() => handleRemoveModifier(mod.id)} title="Remove modifier">✕</button>
+                      </div>
+                    </div>
+                    {mod.type === 'bevel' && (
+                      <div className="stack-params">
+                        <label>Width<input type="number" min="0.005" max="0.45" step="0.01" value={mod.params.width} onChange={(e) => handleUpdateModifierParams(mod.id, { width: Number(e.target.value) || 0.05 })} /></label>
+                        <label>Segments<input type="number" min="1" max="3" step="1" value={mod.params.segments} onChange={(e) => handleUpdateModifierParams(mod.id, { segments: Number(e.target.value) || 1 })} /></label>
+                      </div>
+                    )}
+                    {mod.type === 'solidify' && (
+                      <div className="stack-params">
+                        <label>Thickness<input type="number" min="0.005" max="5" step="0.02" value={mod.params.thickness} onChange={(e) => handleUpdateModifierParams(mod.id, { thickness: Number(e.target.value) || 0.1 })} /></label>
+                        <label>Offset<input type="number" min="-1" max="1" step="0.1" value={mod.params.offset} onChange={(e) => handleUpdateModifierParams(mod.id, { offset: Number(e.target.value) })} /></label>
+                      </div>
+                    )}
+                    {mod.type === 'subdivision' && (
+                      <div className="stack-params">
+                        <label>Levels<input type="number" min="1" max="3" step="1" value={mod.params.levels} onChange={(e) => handleUpdateModifierParams(mod.id, { levels: Number(e.target.value) || 1 })} /></label>
+                        <label>Smooth<input type="number" min="0" max="1" step="0.1" value={mod.params.smooth} onChange={(e) => handleUpdateModifierParams(mod.id, { smooth: Number(e.target.value) })} /></label>
+                      </div>
+                    )}
+                    {mod.type === 'array' && (
+                      <div className="stack-params">
+                        <label>Count<input type="number" min="1" max="12" step="1" value={mod.params.count} onChange={(e) => handleUpdateModifierParams(mod.id, { count: Number(e.target.value) || 1 })} /></label>
+                        <label>Offset X<input type="number" step="0.1" value={mod.params.offsetX} onChange={(e) => handleUpdateModifierParams(mod.id, { offsetX: Number(e.target.value) || 0 })} /></label>
+                        <label>Offset Y<input type="number" step="0.1" value={mod.params.offsetY} onChange={(e) => handleUpdateModifierParams(mod.id, { offsetY: Number(e.target.value) || 0 })} /></label>
+                        <label>Offset Z<input type="number" step="0.1" value={mod.params.offsetZ} onChange={(e) => handleUpdateModifierParams(mod.id, { offsetZ: Number(e.target.value) || 0 })} /></label>
+                      </div>
+                    )}
+                    {mod.type === 'mirror' && (
+                      <div className="stack-params">
+                        <label className="stack-check"><input type="checkbox" checked={mod.params.axisX} onChange={(e) => handleUpdateModifierParams(mod.id, { axisX: e.target.checked })} /> X</label>
+                        <label className="stack-check"><input type="checkbox" checked={mod.params.axisY} onChange={(e) => handleUpdateModifierParams(mod.id, { axisY: e.target.checked })} /> Y</label>
+                        <label className="stack-check"><input type="checkbox" checked={mod.params.axisZ} onChange={(e) => handleUpdateModifierParams(mod.id, { axisZ: e.target.checked })} /> Z</label>
+                        <label>Offset<input type="number" step="0.1" value={mod.params.offset} onChange={(e) => handleUpdateModifierParams(mod.id, { offset: Number(e.target.value) || 0 })} /></label>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {rightTab === 'constraints' && (
+            <div className="stack-panel">
+              <div className="panel-heading">OBJECT CONSTRAINTS <span>{activeConstraints.length}</span></div>
+              <div className="stack-add-row">
+                <select className="stage-select" value={newConstraintType} onChange={(e) => setNewConstraintType(e.target.value as ConstraintType)}>
+                  <option value="copyLocation">Copy Location</option>
+                  <option value="copyRotation">Copy Rotation</option>
+                  <option value="copyScale">Copy Scale</option>
+                  <option value="trackTo">Track To</option>
+                  <option value="limitLocation">Limit Location</option>
+                  <option value="limitRotation">Limit Rotation</option>
+                </select>
+                <button className="part2-btn" onClick={handleAddConstraint}>＋ Add</button>
+              </div>
+              {!selectedRef.current ? (
+                <p className="outliner-empty">Select an object to manage constraints.</p>
+              ) : activeConstraints.length === 0 ? (
+                <p className="outliner-empty">No constraints on {selectedName}.</p>
+              ) : (
+                activeConstraints.map((cst) => (
+                  <div key={cst.id} className={'stack-card ' + (!cst.enabled ? 'stack-disabled' : '')}>
+                    <div className="stack-card-head">
+                      <label><input type="checkbox" checked={cst.enabled} onChange={() => handleToggleConstraint(cst.id)} /> <b>{cst.name}</b></label>
+                      <button className="danger-mini" onClick={() => handleRemoveConstraint(cst.id)} title="Remove constraint">✕</button>
+                    </div>
+                    {(cst.type === 'copyLocation' || cst.type === 'copyRotation' || cst.type === 'copyScale' || cst.type === 'trackTo') && (
+                      <div className="stack-params">
+                        <label style={{ gridColumn: '1 / -1' }}>Target
+                          <select className="stage-select" value={cst.targetId ?? ''} onChange={(e) => handleUpdateConstraint(cst.id, { targetId: e.target.value || null })}>
+                            <option value="">None</option>
+                            {objectsRef.current.filter((m) => m !== selectedRef.current).map((m) => (
+                              <option key={m.uuid} value={m.uuid}>{m.name}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label style={{ gridColumn: '1 / -1' }}>Influence ({Math.round(cst.influence * 100)}%)
+                          <input type="range" min="0" max="1" step="0.05" value={cst.influence} onChange={(e) => handleUpdateConstraint(cst.id, { influence: Number(e.target.value) })} />
+                        </label>
+                        {cst.type !== 'trackTo' && (
+                          <div className="stack-axis-row">
+                            <label className="stack-check"><input type="checkbox" checked={cst.axisX} onChange={(e) => handleUpdateConstraint(cst.id, { axisX: e.target.checked })} /> X</label>
+                            <label className="stack-check"><input type="checkbox" checked={cst.axisY} onChange={(e) => handleUpdateConstraint(cst.id, { axisY: e.target.checked })} /> Y</label>
+                            <label className="stack-check"><input type="checkbox" checked={cst.axisZ} onChange={(e) => handleUpdateConstraint(cst.id, { axisZ: e.target.checked })} /> Z</label>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {(cst.type === 'limitLocation' || cst.type === 'limitRotation') && (
+                      <div className="stack-params limit-grid">
+                        <label className="stack-check"><input type="checkbox" checked={cst.enableMinX} onChange={(e) => handleUpdateConstraint(cst.id, { enableMinX: e.target.checked })} /> Min X<input type="number" value={cst.minX} onChange={(e) => handleUpdateConstraint(cst.id, { minX: Number(e.target.value) || 0 })} /></label>
+                        <label className="stack-check"><input type="checkbox" checked={cst.enableMaxX} onChange={(e) => handleUpdateConstraint(cst.id, { enableMaxX: e.target.checked })} /> Max X<input type="number" value={cst.maxX} onChange={(e) => handleUpdateConstraint(cst.id, { maxX: Number(e.target.value) || 0 })} /></label>
+                        <label className="stack-check"><input type="checkbox" checked={cst.enableMinY} onChange={(e) => handleUpdateConstraint(cst.id, { enableMinY: e.target.checked })} /> Min Y<input type="number" value={cst.minY} onChange={(e) => handleUpdateConstraint(cst.id, { minY: Number(e.target.value) || 0 })} /></label>
+                        <label className="stack-check"><input type="checkbox" checked={cst.enableMaxY} onChange={(e) => handleUpdateConstraint(cst.id, { enableMaxY: e.target.checked })} /> Max Y<input type="number" value={cst.maxY} onChange={(e) => handleUpdateConstraint(cst.id, { maxY: Number(e.target.value) || 0 })} /></label>
+                        <label className="stack-check"><input type="checkbox" checked={cst.enableMinZ} onChange={(e) => handleUpdateConstraint(cst.id, { enableMinZ: e.target.checked })} /> Min Z<input type="number" value={cst.minZ} onChange={(e) => handleUpdateConstraint(cst.id, { minZ: Number(e.target.value) || 0 })} /></label>
+                        <label className="stack-check"><input type="checkbox" checked={cst.enableMaxZ} onChange={(e) => handleUpdateConstraint(cst.id, { enableMaxZ: e.target.checked })} /> Max Z<input type="number" value={cst.maxZ} onChange={(e) => handleUpdateConstraint(cst.id, { maxZ: Number(e.target.value) || 0 })} /></label>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </aside>
       </section>
       <footer className="statusbar"><span><i className="status-live" /> READY</span><span>BLENDER-WEB · INTERACTIVE 3D STAGE</span><span>Three.js · WebGL</span></footer>
