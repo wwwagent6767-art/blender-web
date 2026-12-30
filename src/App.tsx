@@ -608,7 +608,7 @@ export default function App() {
   const chooseTool = (next: ToolMode) => {
     setTool(next);
     if(next!=='polygon'){polygonPointsRef.current=[];setPolygonPointCount(0);}
-    setStatus(next === 'add' ? 'Choose a point on the stage to place the selected shape' : next === 'brush' ? 'Paint directly on an object surface' : next==='polygon'?'Click the stage to add polygon corners. Finish with the button or Enter.':'Select an object or apply the active color');
+    setStatus(next === 'add' ? 'Choose a point on the stage to place the selected shape' : next === 'brush' ? 'Paint directly on an object surface' : next==='polygon'?'Click the stage to add polygon corners. Finish with the button.':'Select an object or apply the active color');
   };
 
   const finishPolygon = () => {
@@ -1111,6 +1111,8 @@ export default function App() {
           <button className={'tool-button ' + (tool === 'add' ? 'active' : '')} onClick={() => chooseTool('add')}><b>＋</b><span>Place shape</span><kbd>A</kbd></button>
           <button className={'tool-button ' + (tool === 'brush' ? 'active' : '')} onClick={() => chooseTool('brush')}><b>✎</b><span>Paint brush</span><kbd>B</kbd></button>
           <button className={'tool-button ' + (tool === 'text' ? 'active' : '')} onClick={() => chooseTool('text')}><b>T</b><span>Text tool</span><kbd>T</kbd></button>
+          <button className={'tool-button '+(tool==='polygon'?'active':'')} onClick={()=>chooseTool('polygon')}><b>⬠</b><span>Polygon object</span><kbd>P</kbd></button>
+          {tool==='polygon' && <div className="polygon-builder"><span>{polygonPointCount} points placed · minimum 3</span><button className="model-action" disabled={polygonPointCount<3} onClick={finishPolygon}>Finish Polygon</button><button className="paint-mode" onClick={()=>{polygonPointsRef.current=[];setPolygonPointCount(0);chooseTool('select');}}>Cancel polygon</button></div>}
           <div className="panel-divider" />
           <div className="panel-heading">TEXT STUDIO</div><textarea className="text-input" value={textValue} onChange={e=>{setTextValue(e.target.value);textValueRef.current=e.target.value;if(selectedRef.current?.userData.isText){selectedRef.current.userData.textValue=e.target.value;updateTextStyle({});}}} aria-label="Text content"/><label className="control-label">Font family<select value={textStyle.fontFamily} onChange={e=>updateTextStyle({fontFamily:e.target.value})}><option>Arial</option><option>Georgia</option><option>Verdana</option><option>Courier New</option><option>Impact</option><option>Times New Roman</option></select></label><label className="control-label">Font size<input type="range" min="24" max="160" value={textStyle.fontSize} onChange={e=>updateTextStyle({fontSize:Number(e.target.value)})}/></label><div className="text-style-row"><button className="paint-mode" onClick={()=>updateTextStyle({bold:!textStyle.bold})}>B</button><button className="paint-mode" onClick={()=>updateTextStyle({italic:!textStyle.italic})}><i>I</i></button><button className="paint-mode" onClick={()=>updateTextStyle({underline:!textStyle.underline})}><u>U</u></button></div><label className="control-label">Text color<input type="color" value={textStyle.color} onChange={e=>updateTextStyle({color:e.target.value})}/></label><label className="control-label">Text opacity<input type="range" min="0.05" max="1" step="0.05" value={textStyle.opacity} onChange={e=>updateTextStyle({opacity:Number(e.target.value)})}/></label><button className="model-action" onClick={()=>{applyTextRef.current=true;setApplyTextMode(true);chooseTool('select');setStatus('Click a target mesh to apply text');}}>Apply on Object</button>
           <div className="panel-divider" />
@@ -1118,8 +1120,7 @@ export default function App() {
           {showShapePalette && <div className="shape-palette"><div className="shape-grid">
             {SHAPES.map((item) => <button key={item.id} title={item.label} className={'shape-button ' + (shape === item.id ? 'chosen' : '')} onClick={() => { setShape(item.id); shapeRef.current = item.id; chooseTool('add'); }}><strong>{item.icon}</strong><span>{item.label}</span></button>)}
           </div></div>}
-          <button className={'model-action polygon-tool '+(tool==='polygon'?'polygon-active':'')} onClick={()=>chooseTool('polygon')}>⬠ Create custom polygon</button>
-          {tool==='polygon' && <div className="polygon-builder"><span>{polygonPointCount} points placed · minimum 3</span><button className="model-action" disabled={polygonPointCount<3} onClick={finishPolygon}>Finish Polygon</button><button className="paint-mode" onClick={()=>{polygonPointsRef.current=[];setPolygonPointCount(0);chooseTool('select');}}>Cancel polygon</button></div>}
+remove shape polygon
           <div className="panel-divider" />
           <div className="panel-heading">PAINT & DRAW <span>03</span></div>
           <div className="paint-tool-row"><button className={!eraser ? 'paint-mode active' : 'paint-mode'} onClick={() => { setEraser(false); eraserRef.current = false; chooseTool('brush'); }}>✎ Brush</button><button className={eraser ? 'paint-mode active' : 'paint-mode'} onClick={() => { setEraser(true); eraserRef.current = true; chooseTool('brush'); }}>⌫ Eraser</button></div>
@@ -1138,7 +1139,7 @@ export default function App() {
           <div className="viewport-wrap" ref={hostRef} style={{ backgroundImage: showGrid ? undefined : 'none' }}><input ref={sceneFileInputRef} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void loadSceneFile(file); event.target.value = ''; }} />
             {!showGrid && <div className="grid-off" />}
             {tool === 'add' && <div className="viewport-tip">＋ Click the stage to place a {shape}</div>}
-            {tool === 'polygon' && <div className="viewport-tip">⬠ Click to add polygon corners · {polygonPointCount} points · Finish in Shapes</div>}
+            {tool === 'polygon' && <div className="viewport-tip">⬠ Click to add polygon corners · {polygonPointCount} points · Finish in Object Tools</div>}
             {tool === 'brush' && <div className="viewport-tip">✎ Drag on an object to paint</div>}{tool === 'text' && <div className="viewport-tip">T Click the stage to place text</div>}
              {selectedRef.current && <div ref={inspectorElementRef} className="floating-inspector" onPointerDown={event => event.stopPropagation()}>
                <div className="floating-inspector-head"><strong>{selectedName}</strong><span>{selectedRef.current.userData.locked ? 'LOCKED' : 'OBJECT'}</span></div><div className="floating-object-actions"><button onClick={duplicateSelected}>Duplicate</button><button onClick={toggleSelectedLock}>{selectedRef.current.userData.locked ? 'Unlock' : 'Lock'}</button><button className="danger-action" onClick={deleteSelected}>Delete</button></div>
