@@ -648,9 +648,9 @@ export default function App() {
     let typeLabel='Prism';
     const polygonPyramid=['pyramid','pentagonalPyramid','octagonalPyramid'].includes(customShapeType);
     if(customShapeType==='bipyramid'){
-      const upper=new THREE.ConeGeometry(1,.5,sides,1);
+      const upper=new THREE.CylinderGeometry(0,1,.5,sides,1,true);
       upper.translate(0,.25,0);
-      const lower=new THREE.ConeGeometry(1,.5,sides,1);
+      const lower=new THREE.CylinderGeometry(0,1,.5,sides,1,true);
       lower.rotateZ(Math.PI);
       lower.translate(0,-.25,0);
       geometry=BufferGeometryUtils.mergeGeometries([upper,lower],false) || upper;
@@ -658,8 +658,14 @@ export default function App() {
       lower.dispose();
       typeLabel='Bipyramid';
     }else if(customShapeType==='dome'){
-      geometry=new THREE.SphereGeometry(1,sides,Math.max(4,Math.ceil(sides/2)),0,Math.PI*2,0,Math.PI/2);
-      geometry.translate(0,-.5,0);
+      const shell=new THREE.SphereGeometry(1,sides,Math.max(4,Math.ceil(sides/2)),0,Math.PI*2,0,Math.PI/2);
+      shell.translate(0,-.5,0);
+      const base=new THREE.CircleGeometry(1,sides);
+      base.rotateX(-Math.PI/2);
+      base.translate(0,-.5,0);
+      geometry=BufferGeometryUtils.mergeGeometries([shell,base],false) || shell;
+      if(geometry!==shell)shell.dispose();
+      base.dispose();
       typeLabel='Dome';
     }else if(customShapeType==='hollowPrism'){
       const outer=new THREE.Shape();
