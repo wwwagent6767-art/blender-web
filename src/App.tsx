@@ -626,13 +626,20 @@ export default function App() {
   const updateSelectedMaterial = (patch: Partial<typeof inspector>) => {
     const mesh = selectedRef.current;
     if (!mesh) return;
-    const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
-    if (patch.color) { mat.color.set(patch.color); setInspector(current => ({ ...current, color: patch.color! })); }
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    if (patch.color) {
+      materials.forEach(material => {
+        if ('color' in material) (material as THREE.Material & { color: THREE.Color }).color.set(patch.color!);
+      });
+      setInspector(current => ({ ...current, color: patch.color! }));
+    }
     if (patch.opacity !== undefined) {
-      mat.opacity = patch.opacity;
-      mat.transparent = patch.opacity < 1;
-      mat.depthWrite = patch.opacity >= 1;
-      mat.needsUpdate = true;
+      materials.forEach(material => {
+        material.opacity = patch.opacity!;
+        material.transparent = patch.opacity! < 1;
+        material.depthWrite = patch.opacity! >= 1;
+        material.needsUpdate = true;
+      });
       setInspector(current => ({ ...current, opacity: patch.opacity! }));
     }
   };
