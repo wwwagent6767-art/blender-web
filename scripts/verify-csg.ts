@@ -23,7 +23,7 @@ function evaluateUnion(
       continue;
     }
 
-    const next = evaluator.evaluate(accumulated, brush, ADDITION);
+    const next: Brush = evaluator.evaluate(accumulated, brush, ADDITION);
     accumulated.geometry.dispose();
     (accumulated.material as THREE.Material).dispose();
     brush.geometry.dispose();
