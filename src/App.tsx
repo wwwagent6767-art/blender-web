@@ -1438,7 +1438,7 @@ export default function App() {
       const orientation = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
       g.applyQuaternion(orientation);
       g.translate(midpoint.x, midpoint.y, midpoint.z);
-      parts.push(g);
+      addPartGeometry(g);
     };
 
     let label = '';
