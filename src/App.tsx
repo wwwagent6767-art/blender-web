@@ -301,7 +301,7 @@ export default function App() {
     setMlBusy(true);
     try {
       const result = await adaptiveRiggingAssistant.train();
-      setMlMessage(result.trained ? 'Neural model trained using ' + result.examples + ' explicit feedback examples.' : (result.reason ?? 'More feedback is needed before training.'));
+      setMlMessage(result.trained ? 'Adaptive rankings recalculated from ' + result.examples + ' explicit feedback examples.' : (result.reason ?? 'More feedback is needed before training.'));
       await refreshAdaptiveSuggestions();
     } catch (error) {
       setMlMessage('Model training unavailable: ' + String(error));
@@ -3509,7 +3509,7 @@ export default function App() {
               <p className="panel-hint">Learns from explicit useful / not useful feedback. Scene geometry and object names are not uploaded. Suggestions never change a rig automatically.</p>
               <div className="stack-add-row">
                 <button className="part2-btn" disabled={mlBusy} onClick={() => void refreshAdaptiveSuggestions()}>Refresh</button>
-                <button className="part2-btn" disabled={mlBusy || mlFeedbackCount < 12} onClick={() => void trainAdaptiveModel()}>Train model</button>
+                <button className="part2-btn" disabled={mlBusy || mlFeedbackCount < 12} onClick={() => void trainAdaptiveModel()}>Recalculate rankings</button>
               </div>
               <p className="panel-hint">{mlMessage}</p>
               {mlSuggestions.length === 0 ? (
@@ -3517,7 +3517,7 @@ export default function App() {
               ) : mlSuggestions.map((suggestion) => (
                 <div className="stack-card" key={suggestion.action}>
                   <div className="stack-card-head"><b>{suggestion.action.replaceAll('-', ' ')}</b><span>{suggestion.evidenceCount ? Math.round(suggestion.confidence * 100) + '%' : 'NEW'}</span></div>
-                  <p className="panel-hint">{suggestion.evidenceCount ? suggestion.evidenceCount + ' examples · ' + (suggestion.source === 'neural-model' ? 'TensorFlow.js model' : 'feedback history') : 'Starter idea · no learned preference yet'}</p>
+                  <p className="panel-hint">{suggestion.evidenceCount ? suggestion.evidenceCount + ' examples · ' + (suggestion.source === 'context-similarity' ? 'similar-context matches' : 'feedback history') : 'Starter idea · no learned preference yet'}</p>
                   <div className="mesh-action-row">
                     <button className="paint-mode" disabled={mlBusy} onClick={() => void submitAdaptiveFeedback(suggestion.action, true)}>Useful</button>
                     <button className="paint-mode" disabled={mlBusy} onClick={() => void submitAdaptiveFeedback(suggestion.action, false)}>Not useful</button>
