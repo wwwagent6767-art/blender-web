@@ -5,22 +5,34 @@ import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ADDITION, Brush, Evaluator } from 'three-bvh-csg';
 
-type ShapeKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'torus' | 'sun' | 'capsule' | 'icosahedron' | 'octahedron' | 'dodecahedron' | 'tetrahedron' | 'torusKnot';
+type ShapeKind = 'rectangle' | 'square' | 'circle' | 'ellipse' | 'triangle' | 'rightTriangle' | 'diamond' | 'pentagon' | 'hexagon' | 'octagon' | 'star' | 'arrow' | 'box' | 'sphere' | 'cylinder' | 'cone' | 'triangularPrism' | 'squarePyramid' | 'tetrahedron' | 'octahedron' | 'dodecahedron' | 'capsule';
 type ToolMode = 'select' | 'add' | 'brush' | 'text' | 'polygon';
 
-const SHAPES: { id: ShapeKind; label: string; icon: string }[] = [
+const SHAPES_2D: { id: ShapeKind; label: string; icon: string }[] = [
+  { id: 'rectangle', label: 'Rectangle', icon: '▭' },
+  { id: 'square', label: 'Square', icon: '□' },
+  { id: 'circle', label: 'Circle', icon: '○' },
+  { id: 'ellipse', label: 'Ellipse', icon: '⬭' },
+  { id: 'triangle', label: 'Triangle', icon: '△' },
+  { id: 'rightTriangle', label: 'Right Triangle', icon: '◺' },
+  { id: 'diamond', label: 'Diamond', icon: '◇' },
+  { id: 'pentagon', label: 'Pentagon', icon: '⬠' },
+  { id: 'hexagon', label: 'Hexagon', icon: '⬡' },
+  { id: 'octagon', label: 'Octagon', icon: '⯃' },
+  { id: 'star', label: 'Star', icon: '☆' },
+  { id: 'arrow', label: 'Arrow', icon: '➜' },
+];
+const SHAPES_3D: { id: ShapeKind; label: string; icon: string }[] = [
   { id: 'box', label: 'Cube', icon: '▧' },
   { id: 'sphere', label: 'Sphere', icon: '●' },
   { id: 'cylinder', label: 'Cylinder', icon: '▤' },
   { id: 'cone', label: 'Cone', icon: '▲' },
-  { id: 'torus', label: 'Torus', icon: '◎' },
-  { id: 'sun', label: 'Sun', icon: '☼' },
-  { id: 'capsule', label: 'Capsule', icon: '⬭' },
-  { id: 'icosahedron', label: 'Icosahedron', icon: '⬡' },
+  { id: 'triangularPrism', label: 'Triangular Prism', icon: '◭' },
+  { id: 'squarePyramid', label: 'Square Pyramid', icon: '🔺' },
+  { id: 'tetrahedron', label: 'Tetrahedron', icon: '△' },
   { id: 'octahedron', label: 'Octahedron', icon: '◇' },
   { id: 'dodecahedron', label: 'Dodecahedron', icon: '⬢' },
-  { id: 'tetrahedron', label: 'Tetrahedron', icon: '△' },
-  { id: 'torusKnot', label: 'Torus Knot', icon: '♧' },
+  { id: 'capsule', label: 'Capsule', icon: '⬭' },
 ];
 
 function hsvToHex(h: number, s: number, v: number): string {
@@ -79,6 +91,7 @@ export default function App() {
   const meshVectorModeRef=useRef(false);
   const [meshParts,setMeshParts]=useState<{name:string;position:THREE.Vector3}[]>([]);
   const [showShapePalette,setShowShapePalette]=useState(true);
+  const [shapeCategory,setShapeCategory]=useState<'2d'|'3d'>('2d');
   const [polygonPointCount,setPolygonPointCount]=useState(0);
   const polygonPointsRef=useRef<THREE.Vector2[]>([]);
   const meshEditBackupRef=useRef<{mesh:THREE.Mesh;geometry:THREE.BufferGeometry;material:THREE.Material|THREE.Material[]}|null>(null);
@@ -254,35 +267,34 @@ export default function App() {
 
     const makeShape = (kind: ShapeKind) => {
       let geometry: THREE.BufferGeometry;
+      const makeFlatShape = (shape:THREE.Shape) => { const flat=new THREE.ExtrudeGeometry(shape,{depth:0.09,bevelEnabled:false,curveSegments:32});flat.rotateX(-Math.PI/2);return flat; };
+      const regularPolygon = (sides:number,radius=0.68,rotation=-Math.PI/2) => {const path=new THREE.Shape();for(let i=0;i<sides;i++){const a=rotation+i*Math.PI*2/sides,x=Math.cos(a)*radius,y=Math.sin(a)*radius;if(i===0)path.moveTo(x,y);else path.lineTo(x,y);}path.closePath();return path;};
       switch (kind) {
+        case 'rectangle': {const s=new THREE.Shape();s.moveTo(-.8,-.48);s.lineTo(.8,-.48);s.lineTo(.8,.48);s.lineTo(-.8,.48);s.closePath();geometry=makeFlatShape(s);break;}
+        case 'square': {const s=new THREE.Shape();s.moveTo(-.62,-.62);s.lineTo(.62,-.62);s.lineTo(.62,.62);s.lineTo(-.62,.62);s.closePath();geometry=makeFlatShape(s);break;}
+        case 'circle': geometry=makeFlatShape(new THREE.Shape().absarc(0,0,.68,0,Math.PI*2,false));break;
+        case 'ellipse': {const s=new THREE.Shape();s.absellipse(0,0,.82,.48,0,Math.PI*2,false,0);geometry=makeFlatShape(s);break;}
+        case 'triangle': geometry=makeFlatShape(regularPolygon(3,.78));break;
+        case 'rightTriangle': {const s=new THREE.Shape();s.moveTo(-.72,-.62);s.lineTo(.72,-.62);s.lineTo(-.72,.62);s.closePath();geometry=makeFlatShape(s);break;}
+        case 'diamond': {const s=new THREE.Shape();s.moveTo(0,.82);s.lineTo(.62,0);s.lineTo(0,-.82);s.lineTo(-.62,0);s.closePath();geometry=makeFlatShape(s);break;}
+        case 'pentagon': geometry=makeFlatShape(regularPolygon(5));break;
+        case 'hexagon': geometry=makeFlatShape(regularPolygon(6));break;
+        case 'octagon': geometry=makeFlatShape(regularPolygon(8));break;
+        case 'star': {const s=new THREE.Shape();for(let i=0;i<10;i++){const a=-Math.PI/2+i*Math.PI/5,r=i%2===0?.78:.34,x=Math.cos(a)*r,y=Math.sin(a)*r;if(i===0)s.moveTo(x,y);else s.lineTo(x,y);}s.closePath();geometry=makeFlatShape(s);break;}
+        case 'arrow': {const s=new THREE.Shape();[[-.78,-.22],[.18,-.22],[.18,-.52],[.82,0],[.18,.52],[.18,.22],[-.78,.22]].forEach(([x,y],i)=>i===0?s.moveTo(x,y):s.lineTo(x,y));s.closePath();geometry=makeFlatShape(s);break;}
         case 'sphere': geometry = new THREE.SphereGeometry(0.62, 40, 28); break;
         case 'cylinder': geometry = new THREE.CylinderGeometry(0.52, 0.52, 1.15, 40); break;
         case 'cone': geometry = new THREE.ConeGeometry(0.68, 1.3, 40); break;
-        case 'torus': geometry = new THREE.TorusGeometry(0.52, 0.2, 18, 56); break;
+        case 'triangularPrism': {const s=new THREE.Shape();s.moveTo(-.68,-.52);s.lineTo(.68,-.52);s.lineTo(0,.68);s.closePath();geometry=new THREE.ExtrudeGeometry(s,{depth:1.05,bevelEnabled:false});geometry.translate(0,0,-.525);break;}
+        case 'squarePyramid': geometry=new THREE.ConeGeometry(.78,1.25,4,1);geometry.rotateY(Math.PI/4);break;
+        case 'tetrahedron': geometry = new THREE.TetrahedronGeometry(0.85, 0); break;
+        case 'octahedron': geometry = new THREE.OctahedronGeometry(0.78, 0); break;
+        case 'dodecahedron': geometry = new THREE.DodecahedronGeometry(0.72, 0); break;
         case 'capsule': {
           const parts=[new THREE.CylinderGeometry(0.42,0.42,0.7,32),new THREE.SphereGeometry(0.42,24,16),new THREE.SphereGeometry(0.42,24,16)];
           parts[1].translate(0,0.35,0);parts[2].translate(0,-0.35,0);
           geometry=BufferGeometryUtils.mergeGeometries(parts,false)??new THREE.CylinderGeometry(0.42,0.42,1.5,32);
           parts.forEach(part=>part.dispose());break;
-        }
-        case 'icosahedron': geometry = new THREE.IcosahedronGeometry(0.72, 1); break;
-        case 'octahedron': geometry = new THREE.OctahedronGeometry(0.78, 1); break;
-        case 'dodecahedron': geometry = new THREE.DodecahedronGeometry(0.72, 0); break;
-        case 'tetrahedron': geometry = new THREE.TetrahedronGeometry(0.85, 0); break;
-        case 'torusKnot': geometry = new THREE.TorusKnotGeometry(0.48, 0.16, 96, 12); break;
-        case 'sun': {
-          const parts: THREE.BufferGeometry[] = [new THREE.SphereGeometry(0.58, 32, 24)];
-          for (let i = 0; i < 12; i++) {
-            const spike = new THREE.ConeGeometry(0.16, 0.52, 12);
-            const angle = (i / 12) * Math.PI * 2;
-            spike.rotateZ(Math.PI / 2);
-            spike.rotateY(-angle);
-            spike.translate(Math.cos(angle) * 0.76, Math.sin(angle) * 0.76, 0);
-            parts.push(spike);
-          }
-          geometry = BufferGeometryUtils.mergeGeometries(parts, false) ?? new THREE.SphereGeometry(0.7, 32, 24);
-          parts.forEach(part => part.dispose());
-          break;
         }
         default: geometry = new THREE.BoxGeometry(1.15, 1.15, 1.15, 1, 1, 1);
       }
@@ -1121,10 +1133,11 @@ export default function App() {
           <div className="panel-divider" />
           <div className="panel-heading">TEXT STUDIO</div><textarea className="text-input" value={textValue} onChange={e=>{setTextValue(e.target.value);textValueRef.current=e.target.value;if(selectedRef.current?.userData.isText){selectedRef.current.userData.textValue=e.target.value;updateTextStyle({});}}} aria-label="Text content"/><label className="control-label">Font family<select value={textStyle.fontFamily} onChange={e=>updateTextStyle({fontFamily:e.target.value})}><option>Arial</option><option>Georgia</option><option>Verdana</option><option>Courier New</option><option>Impact</option><option>Times New Roman</option></select></label><label className="control-label">Font size<input type="range" min="24" max="160" value={textStyle.fontSize} onChange={e=>updateTextStyle({fontSize:Number(e.target.value)})}/></label><div className="text-style-row"><button className="paint-mode" onClick={()=>updateTextStyle({bold:!textStyle.bold})}>B</button><button className="paint-mode" onClick={()=>updateTextStyle({italic:!textStyle.italic})}><i>I</i></button><button className="paint-mode" onClick={()=>updateTextStyle({underline:!textStyle.underline})}><u>U</u></button></div><label className="control-label">Text color<input type="color" value={textStyle.color} onChange={e=>updateTextStyle({color:e.target.value})}/></label><label className="control-label">Text opacity<input type="range" min="0.05" max="1" step="0.05" value={textStyle.opacity} onChange={e=>updateTextStyle({opacity:Number(e.target.value)})}/></label><button className="model-action" onClick={()=>{applyTextRef.current=true;setApplyTextMode(true);chooseTool('select');setStatus('Click a target mesh to apply text');}}>Apply on Object</button>
           <div className="panel-divider" />
-          <div className="shape-section-head"><button className="panel-heading shape-section-toggle" aria-expanded={showShapePalette} onClick={()=>setShowShapePalette(value=>!value)}>SHAPES & PRIMITIVES <span>12 {showShapePalette?'⌃':'⌄'}</span></button></div>
-          {showShapePalette && <div className="shape-palette"><div className="shape-grid">
-            {SHAPES.map((item) => <button key={item.id} title={item.label} className={'shape-button ' + (shape === item.id ? 'chosen' : '')} onClick={() => { setShape(item.id); shapeRef.current = item.id; chooseTool('add'); }}><strong>{item.icon}</strong><span>{item.label}</span></button>)}
-          </div></div>}
+          <div className="shape-section-head"><button className="panel-heading shape-section-toggle" aria-expanded={showShapePalette} onClick={()=>setShowShapePalette(value=>!value)}>SHAPE LIBRARY <span>22 {showShapePalette?'⌃':'⌄'}</span></button></div>
+          {showShapePalette && <div className="shape-palette">
+            <div className="shape-category-tabs"><button className={shapeCategory==='2d'?'selected':''} onClick={()=>setShapeCategory('2d')}>2D Shapes <small>12</small></button><button className={shapeCategory==='3d'?'selected':''} onClick={()=>setShapeCategory('3d')}>3D Shapes <small>10</small></button></div>
+            <div className="shape-grid">{(shapeCategory==='2d'?SHAPES_2D:SHAPES_3D).map((item) => <button key={item.id} title={item.label} className={'shape-button ' + (shape === item.id ? 'chosen' : '')} onClick={() => { setShape(item.id); shapeRef.current = item.id; chooseTool('add'); }}><strong>{item.icon}</strong><span>{item.label}</span></button>)}</div>
+          </div>}
 remove shape polygon
           <div className="panel-divider" />
           <div className="panel-heading">PAINT & DRAW <span>03</span></div>
