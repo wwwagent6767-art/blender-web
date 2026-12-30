@@ -30,6 +30,7 @@ export function createSurfaceHitRecord(
   camera: THREE.Camera,
   timestamp = Date.now(),
 ): SurfaceHitRecord | null {
+  void camera;
   if (!(hit.object instanceof THREE.Mesh)) return null;
   const mesh = hit.object;
   mesh.updateMatrixWorld(true);
