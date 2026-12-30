@@ -24,7 +24,7 @@ function hsvToHex(h: number, s: number, v: number): string {
 
 function subdivideMeshGeometry(source: THREE.BufferGeometry): THREE.BufferGeometry {
   const geometry=source.toNonIndexed(); const p=geometry.getAttribute('position'); const uv=geometry.getAttribute('uv'); const positions:number[]=[]; const uvs:number[]=[];
-  const v=(a:THREE.BufferAttribute,i:number)=>[a.getX(i),a.getY(i),a.getZ(i)];
+  const v=(a:THREE.BufferAttribute | THREE.InterleavedBufferAttribute,i:number)=>[a.getX(i),a.getY(i),a.getZ(i)];
   const mid=(a:number[],b:number[])=>a.map((x,i)=>(x+b[i])*0.5);
   for(let i=0;i<p.count;i+=3){const a=v(p,i),b=v(p,i+1),c=v(p,i+2),ab=mid(a,b),bc=mid(b,c),ca=mid(c,a);for(const t of [[a,ab,ca],[ab,b,bc],[ca,bc,c],[ab,bc,ca]])t.forEach(q=>positions.push(...q));if(uv){const ua=[uv.getX(i),uv.getY(i)],ub=[uv.getX(i+1),uv.getY(i+1)],uc=[uv.getX(i+2),uv.getY(i+2)],uab=mid(ua,ub),ubc=mid(ub,uc),uca=mid(uc,ua);for(const t of [[ua,uab,uca],[uab,ub,ubc],[uca,ubc,uc],[uab,ubc,uca]])t.forEach(q=>uvs.push(q[0],q[1]));}}
   const out=new THREE.BufferGeometry();out.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));if(uvs.length)out.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));out.computeVertexNormals();out.computeBoundingBox();out.computeBoundingSphere();geometry.dispose();return out;
@@ -751,7 +751,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><span className="brand-mark">◈</span><span>BLENDER<span className="brand-light">WEB</span></span><small>3D CREATOR</small></div>
         <div className="workspace-mode">SCENE EDITOR <span>·</span> OBJECT MODE</div>
-        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={mergeObjects}>Boolean Union</button>{meshTabAvailable && <button className={showMeshTab?'top-button mesh-tab-active':'top-button'} onClick={()=>setShowMeshTab(v=>!v)}>Mesh</button>}<button className="top-button primary-action" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
+        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={() => mergeObjects()}>Boolean Union</button>{meshTabAvailable && <button className={showMeshTab?'top-button mesh-tab-active':'top-button'} onClick={()=>setShowMeshTab(v=>!v)}>Mesh</button>}<button className="top-button primary-action" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
       </header>
 
       <section className="workspace">
