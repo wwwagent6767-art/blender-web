@@ -494,12 +494,15 @@ export default function App() {
         context.drawImage(image, image.naturalWidth * crop.u0, image.naturalHeight * crop.v0, image.naturalWidth * (crop.u1 - crop.u0), image.naturalHeight * (crop.v1 - crop.v0), 0, 0, canvas.width, canvas.height);
         const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace; texture.anisotropy = rendererRef.current?.capabilities.getMaxAnisotropy() ?? 1;
         const material = new THREE.MeshStandardMaterial({ map: texture, transparent: true, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -4, depthWrite: false });
-        const localPoint = new THREE.Vector3(...hit.localPosition); const localNormal = new THREE.Vector3(...hit.localNormal).normalize();
-        const orientation = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), localNormal));
+        mesh.updateMatrixWorld(true);
+        const worldPoint = new THREE.Vector3(...hit.worldPosition);
+        const worldNormal = hit.worldNormal ? new THREE.Vector3(...hit.worldNormal).normalize() : new THREE.Vector3(...hit.localNormal).transformDirection(mesh.matrixWorld).normalize();
+        const orientation = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), worldNormal));
         const bounds = mesh.geometry.boundingBox?.clone() ?? new THREE.Box3().setFromBufferAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute);
         const extent = bounds.getSize(new THREE.Vector3()); const span = Math.max(extent.x, extent.y, extent.z, 0.1) * 0.72;
         const aspect = Math.max(0.1, image.naturalWidth / Math.max(1, image.naturalHeight));
-        const decalGeometry = new DecalGeometry(mesh, localPoint, orientation, new THREE.Vector3(span, span / aspect, Math.max(span, span / aspect) * 0.22));
+        const decalGeometry = new DecalGeometry(mesh, worldPoint, orientation, new THREE.Vector3(span, span / aspect, Math.max(span, span / aspect) * 0.22));
+        decalGeometry.applyMatrix4(mesh.matrixWorld.clone().invert());
         const old = mesh.getObjectByName('__reference_image_decal');
         if (old) { mesh.remove(old); old.traverse(node => { if (node instanceof THREE.Mesh) { node.geometry.dispose(); const materials = Array.isArray(node.material) ? node.material : [node.material]; materials.forEach(item => item.dispose()); } }); }
         const decal = new THREE.Mesh(decalGeometry, material); decal.name = '__reference_image_decal'; decal.renderOrder = 20; mesh.add(decal);
