@@ -195,11 +195,11 @@ export class SurfaceRigApplier {
     };
   }
 
-  fit(reference: ReferenceRig, mesh: ReferenceMeshPlan, surface: SurfaceRig, targetAspect = mesh.imageAspect): RigFitResult {
+  fit(reference: ReferenceRig, mesh: ReferenceMeshPlan, surface: SurfaceRig, targetAspect?: number): RigFitResult {
     const imageWidth = Math.max(1e-4, mesh.normalizedBounds.width * mesh.imageAspect);
     const imageHeight = Math.max(1e-4, mesh.normalizedBounds.height);
     const aspect = imageWidth / imageHeight;
-    const safeTargetAspect = Math.max(1e-4, Number.isFinite(targetAspect) ? targetAspect : aspect);
+    const safeTargetAspect = Math.max(1e-4, targetAspect !== undefined && Number.isFinite(targetAspect) ? targetAspect : aspect);
     const shapeMismatch = Math.abs(Math.log(aspect / safeTargetAspect)) > 0.12;
     const referenceCrop = getCenteredReferenceCrop(aspect, safeTargetAspect);
     let width = 1;
