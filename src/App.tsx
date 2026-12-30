@@ -537,16 +537,17 @@ export default function App() {
       }
     };
     const onPointerMove = (event: PointerEvent) => {
-      if (vectorPointDrag) {
+      const activeVectorDrag=vectorPointDrag;
+      if (activeVectorDrag) {
         const ray=raycast(event);const hitPoint=new THREE.Vector3();
-        if(ray.ray.intersectPlane(vectorPointDrag.plane,hitPoint)){
-          const startLocal=vectorPointDrag.mesh.worldToLocal(vectorPointDrag.startWorld.clone());
-          const currentLocal=vectorPointDrag.mesh.worldToLocal(hitPoint.clone());
-          const delta=currentLocal.sub(startLocal);const position=vectorPointDrag.mesh.geometry.getAttribute('position');
-          vectorPointDrag.indices.forEach((index,offset)=>{const base=vectorPointDrag.base[offset];position.setXYZ(index,base.x+delta.x,base.y+delta.y,base.z+delta.z);});
-          position.needsUpdate=true;vectorPointDrag.mesh.geometry.computeVertexNormals();vectorPointDrag.mesh.geometry.computeBoundingBox();vectorPointDrag.mesh.geometry.computeBoundingSphere();
-          vectorPointDrag.handle.position.copy(vectorPointDrag.mesh.localToWorld(vectorPointDrag.localPosition.clone().add(delta)));
-          vectorPointDrag.handle.userData.localPosition=vectorPointDrag.localPosition.clone().add(delta);
+        if(ray.ray.intersectPlane(activeVectorDrag.plane,hitPoint)){
+          const startLocal=activeVectorDrag.mesh.worldToLocal(activeVectorDrag.startWorld.clone());
+          const currentLocal=activeVectorDrag.mesh.worldToLocal(hitPoint.clone());
+          const delta=currentLocal.sub(startLocal);const position=activeVectorDrag.mesh.geometry.getAttribute('position');
+          activeVectorDrag.indices.forEach((index,offset)=>{const base=activeVectorDrag.base[offset];position.setXYZ(index,base.x+delta.x,base.y+delta.y,base.z+delta.z);});
+          position.needsUpdate=true;activeVectorDrag.mesh.geometry.computeVertexNormals();activeVectorDrag.mesh.geometry.computeBoundingBox();activeVectorDrag.mesh.geometry.computeBoundingSphere();
+          activeVectorDrag.handle.position.copy(activeVectorDrag.mesh.localToWorld(activeVectorDrag.localPosition.clone().add(delta)));
+          activeVectorDrag.handle.userData.localPosition=activeVectorDrag.localPosition.clone().add(delta);
         }
         return;
       }
