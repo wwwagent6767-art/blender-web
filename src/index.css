@@ -1034,3 +1034,46 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .color-channel-r input { accent-color: #e87979; }
 .color-channel-g input { accent-color: #70c995; }
 .color-channel-b input { accent-color: #72b7f0; }
+
+
+/* Prebuilt model library in the Object tab */
+.prebuilt-model-library {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 12px;
+  padding: 9px;
+  border: 1px solid #465364;
+  border-radius: 7px;
+  background: #1d2530;
+}
+.prebuilt-model-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.prebuilt-model-grid .model-action {
+  min-width: 0;
+  min-height: 54px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px;
+  text-align: left;
+}
+.prebuilt-model-grid .model-action b {
+  color: #e8f0f8;
+  font-size: 10px;
+}
+.prebuilt-model-grid .model-action small {
+  color: #9eacbd;
+  font-size: 9px;
+  font-weight: 450;
+  white-space: normal;
+}
+.prebuilt-model-grid .model-action:hover {
+  border-color: #83bce9;
+  background: #2d3c4d;
+}
