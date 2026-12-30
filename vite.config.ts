@@ -32,7 +32,7 @@ export default defineConfig(() => {
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
-      exclude: ['@babylonjs/havok', '@dimforge/rapier3d-compat'],
+      exclude: ['@babylonjs/havok', '@dimforge/rapier3d-compat', 'manifold-3d'],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],
