@@ -18,7 +18,7 @@ export class HistoryManager {
   private listeners = new Set<(status: HistoryStatus) => void>();
 
   constructor(maxEntries = 100) {
-    this.maxEntries = maxEntries;
+    this.maxEntries = Number.isFinite(maxEntries) ? Math.max(1, Math.floor(maxEntries)) : 100;
   }
 
   subscribe(listener: (status: HistoryStatus) => void): () => void {
