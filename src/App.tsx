@@ -3185,6 +3185,14 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              <button className="model-action" onClick={() => {
+                const parts = objectsRef.current.filter(part => part.userData.modelId === selectedRef.current?.userData.modelId);
+                if (parts.length > 0) {
+                  let next = selectSingle(parts[0]);
+                  for (const part of parts.slice(1)) next = toggleSelection(next, part);
+                  applySelection(next, 'Selected all ' + parts.length + ' parts of this model.');
+                }
+              }}>Select entire model</button>
               <p className="panel-hint">Select a part, open Mesh Workspace, choose Manipulate Mesh, then enable Mesh Vector Points.</p>
             </section>
           )}
