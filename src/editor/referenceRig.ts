@@ -47,6 +47,24 @@ export interface SurfaceMatch {
   reason: string;
 }
 
+export class DefaultRigApplier {
+  create(template: ReferenceRig['template'], scope: ReferenceScope): ReferenceRig {
+    return makeRig(template, scope);
+  }
+}
+
+export class DefaultMeshApplier {
+  create(analysis: Pick<ReferenceImageAnalysis, 'aspect' | 'contentBounds' | 'rig'>): ReferenceMeshPlan {
+    return {
+      imageAspect: analysis.aspect,
+      normalizedBounds: analysis.contentBounds,
+      uvRange: { u0: 0, v0: 0, u1: 1, v1: 1 },
+      strategy: analysis.rig.scope === 'partial' ? 'surface-patch' : analysis.rig.scope === 'regional' ? 'regional-patch' : 'whole-surface-candidate',
+      safeToAutoApply: false,
+    };
+  }
+}
+
 function makeRig(template: ReferenceRig['template'], scope: ReferenceScope): ReferenceRig {
   const nodes: ReferenceRigNode[] = [
     { id: 'root', role: 'root', x: 0.5, y: 0.5, parentId: null },
@@ -88,19 +106,14 @@ export function analyzeReferenceImage(dataUrl: string): Promise<ReferenceImageAn
         const template: ReferenceRig['template'] = transparent ? 'transparent-subject' : aspect > 1.2 ? 'landscape' : aspect < 0.82 ? 'portrait' : 'square';
         const occupancy = bounds.width * bounds.height;
         const scope: ReferenceScope = transparent && occupancy < 0.68 ? 'partial' : occupancy > 0.9 ? 'unknown' : 'regional';
-        const rig = makeRig(template, scope);
+        const rig = new DefaultRigApplier().create(template, scope);
         const warnings = ['Automatic pixel analysis does not identify anatomy or semantic parts such as a left hand.'];
         if (!transparent) warnings.push('The image has no useful transparent subject boundary; content bounds use the full image.');
         if (scope === 'unknown') warnings.push('Image scope is ambiguous. Do not apply it to a whole object without confirmation.');
         resolve({
           width: image.naturalWidth, height: image.naturalHeight, aspect, transparent,
           contentBounds: bounds, rig,
-          mesh: {
-            imageAspect: aspect, normalizedBounds: bounds,
-            uvRange: { u0: 0, v0: 0, u1: 1, v1: 1 },
-            strategy: scope === 'partial' ? 'surface-patch' : scope === 'regional' ? 'regional-patch' : 'whole-surface-candidate',
-            safeToAutoApply: false,
-          },
+          mesh: new DefaultMeshApplier().create({ aspect, contentBounds: bounds, rig }),
           warnings,
         });
       } catch (error) { reject(error); }
