@@ -116,6 +116,25 @@ function testBoxAndCircleSelection() {
   const missCircle = selectInCircle(objects, camera, 800, 600, 400, 40, 20);
   assert(missCircle.length === 0, 'Circle selection far from objects must return empty');
 
+  // Selection must include large objects whose bounds intersect the marquee even when
+  // their centre lies outside it, and must ignore descendants of hidden parents.
+  const large = makeTestMesh('Large', 0, 0, 0);
+  large.scale.set(5, 1, 1);
+  const hiddenParent = new THREE.Group();
+  hiddenParent.visible = false;
+  const hiddenChild = makeTestMesh('Hidden child', 0, 0, 0);
+  hiddenParent.add(hiddenChild);
+  const boundsHits = selectInBox([large], camera, 800, 600, { x1: 475, y1: 250, x2: 495, y2: 350 });
+  assert(boundsHits.includes(large), 'Box selection must detect projected bounds crossing marquee');
+  const circleBoundsHits = selectInCircle([large], camera, 800, 600, 485, 300, 12);
+  assert(circleBoundsHits.includes(large), 'Circle selection must detect projected bounds crossing brush');
+  assert(selectInBox([hiddenChild], camera, 800, 600, { x1: 0, y1: 0, x2: 800, y2: 600 }).length === 0,
+    'Box selection must ignore children of hidden parents');
+  assert(selectInCircle([hiddenChild], camera, 800, 600, 400, 300, 400).length === 0,
+    'Circle selection must ignore children of hidden parents');
+  assert(selectInCircle([center], camera, 800, 600, 400, 300, -1).length === 0,
+    'Circle selection must reject negative radius');
+
   console.log('PASS box and circle viewport selection');
 }
 
