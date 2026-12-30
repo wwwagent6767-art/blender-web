@@ -32,6 +32,7 @@ function subdivideMeshGeometry(source: THREE.BufferGeometry): THREE.BufferGeomet
 
 export default function App() {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const inspectorElementRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -179,6 +180,17 @@ export default function App() {
       if (!active || document.hidden) return;
       frame = requestAnimationFrame(render);
       controls.update();
+      const inspectorElement = inspectorElementRef.current;
+      const selected = selectedRef.current;
+      if (inspectorElement && selected) {
+        selected.updateWorldMatrix(true, false);
+        const anchor = new THREE.Box3().setFromObject(selected).getCenter(new THREE.Vector3()).project(camera);
+        const width = host.clientWidth;
+        const height = host.clientHeight;
+        inspectorElement.style.left = `${Math.max(170, Math.min(width - 170, (anchor.x * 0.5 + 0.5) * width))}px`;
+        inspectorElement.style.top = `${Math.max(120, Math.min(height - 20, (-anchor.y * 0.5 + 0.5) * height - 16))}px`;
+        inspectorElement.style.visibility = anchor.z >= -1 && anchor.z <= 1 ? 'visible' : 'hidden';
+      }
       renderer.render(scene, camera);
     };
     const handleVisibilityChange = () => {
@@ -530,63 +542,124 @@ export default function App() {
 
   const mergeObjects = (targets?: THREE.Mesh[]) => {
     const scene = sceneRef.current;
-    const source = targets ? [...targets] : [...objectsRef.current];
-    if (!scene || source.length < 2) { setStatus('Create at least two closed shapes before Boolean Union'); return; }
+    const source = (targets ? [...targets] : [...objectsRef.current]).filter(mesh => !mesh.userData.isText);
+    if (!scene || source.length < 2) {
+      setStatus('Boolean Union needs at least two solid mesh objects.');
+      return;
+    }
+
+    const temporary: Brush[] = [];
     let resultMesh: THREE.Mesh | null = null;
     try {
       const evaluator = new Evaluator();
       evaluator.useGroups = false;
       let accumulated: Brush | null = null;
+
       for (const mesh of source) {
-        mesh.updateMatrixWorld(true);
-        const material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
-        const brush = new Brush(mesh.geometry.clone(), material.clone());
-        brush.position.copy(mesh.getWorldPosition(new THREE.Vector3()));
-        brush.quaternion.copy(mesh.getWorldQuaternion(new THREE.Quaternion()));
-        brush.scale.copy(mesh.getWorldScale(new THREE.Vector3()));
+        mesh.updateWorldMatrix(true, false);
+        const inputMaterial = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+        const worldGeometry = mesh.geometry.clone();
+        worldGeometry.applyMatrix4(mesh.matrixWorld);
+        worldGeometry.computeVertexNormals();
+        worldGeometry.computeBoundingBox();
+        worldGeometry.computeBoundingSphere();
+
+        const brush = new Brush(worldGeometry, inputMaterial.clone());
+        brush.position.set(0, 0, 0);
+        brush.quaternion.identity();
+        brush.scale.set(1, 1, 1);
         brush.updateMatrixWorld(true);
-        if (!accumulated) accumulated = brush;
-        else {
-          const next = evaluator.evaluate(accumulated, brush, ADDITION);
-          accumulated.geometry.dispose();
-          accumulated.material = new THREE.MeshStandardMaterial({ color: colorRef.current, roughness: 0.48, metalness: 0.08 });
-          brush.geometry.dispose();
-          const nextBrush = new Brush(next.geometry, next.material);
-          nextBrush.position.copy(next.position);
-          nextBrush.quaternion.copy(next.quaternion);
-          nextBrush.scale.copy(next.scale);
-          nextBrush.updateMatrixWorld(true);
-          accumulated = nextBrush;
+        temporary.push(brush);
+
+        if (!accumulated) {
+          accumulated = brush;
+          continue;
+        }
+
+        const next = evaluator.evaluate(accumulated, brush, ADDITION);
+        accumulated.geometry.dispose();
+        (accumulated.material as THREE.Material).dispose();
+        brush.geometry.dispose();
+        (brush.material as THREE.Material).dispose();
+        temporary.splice(temporary.indexOf(accumulated), 1);
+        temporary.splice(temporary.indexOf(brush), 1);
+        accumulated = next;
+        temporary.push(accumulated);
+      }
+
+      if (!accumulated) throw new Error('No valid mesh inputs.');
+      accumulated.geometry.computeVertexNormals();
+      accumulated.geometry.computeBoundingBox();
+      accumulated.geometry.computeBoundingSphere();
+      const positionAttribute = accumulated.geometry.getAttribute('position');
+      if (!positionAttribute || positionAttribute.count === 0) throw new Error('The Boolean result is empty.');
+      for (let i = 0; i < positionAttribute.count; i++) {
+        if (![positionAttribute.getX(i), positionAttribute.getY(i), positionAttribute.getZ(i)].every(Number.isFinite)) {
+          throw new Error('The Boolean result contains invalid vertex coordinates.');
         }
       }
-      if (!accumulated) throw new Error('No valid mesh inputs');
+
       resultMesh = new THREE.Mesh(accumulated.geometry, accumulated.material);
-      resultMesh.name = 'Boolean Union'; resultMesh.userData.isMergedMesh=true; resultMesh.userData.collisionEnabled=true;
-      resultMesh.castShadow = true; resultMesh.receiveShadow = true;
-      resultMesh.position.copy(accumulated.position);
-      resultMesh.quaternion.copy(accumulated.quaternion);
-      resultMesh.scale.copy(accumulated.scale);
-      const sourceParts=source.map(mesh=>{const material=Array.isArray(mesh.material)?mesh.material[0].clone():mesh.material.clone();const part=new THREE.Mesh(mesh.geometry.clone(),material);part.name=mesh.name;part.position.copy(mesh.position);part.quaternion.copy(mesh.quaternion);part.scale.copy(mesh.scale);part.userData.mergeOwner=resultMesh;return part;});
-      resultMesh.userData.sourceParts=sourceParts;
+      resultMesh.name = 'Boolean Union';
+      resultMesh.userData.isMergedMesh = true;
+      resultMesh.userData.collisionEnabled = true;
+      resultMesh.castShadow = true;
+      resultMesh.receiveShadow = true;
+      resultMesh.position.set(0, 0, 0);
+      resultMesh.quaternion.identity();
+      resultMesh.scale.set(1, 1, 1);
+
+      const sourceParts = source.map(mesh => {
+        const sourceMaterial = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+        const part = new THREE.Mesh(mesh.geometry.clone(), sourceMaterial.clone());
+        part.name = mesh.name;
+        part.position.copy(mesh.position);
+        part.quaternion.copy(mesh.quaternion);
+        part.scale.copy(mesh.scale);
+        part.userData.mergeOwner = resultMesh;
+        return part;
+      });
+      resultMesh.userData.sourceParts = sourceParts;
+
       scene.add(resultMesh);
       source.forEach(mesh => {
         scene.remove(mesh);
         mesh.geometry.dispose();
         const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        materials.forEach(material => { const mat = material as THREE.MeshStandardMaterial; mat.map?.dispose(); mat.dispose(); });
+        materials.forEach(material => {
+          const mat = material as THREE.MeshStandardMaterial;
+          mat.map?.dispose();
+          mat.dispose();
+        });
       });
+
       objectsRef.current = objectsRef.current.filter(mesh => !source.includes(mesh)).concat(resultMesh);
       selectedRef.current = resultMesh;
       setSelectedName(resultMesh.name);
       const bounds = new THREE.Box3().setFromObject(resultMesh);
       const size = bounds.getSize(new THREE.Vector3());
-      const mat = resultMesh.material as THREE.MeshStandardMaterial;
-      setInspector({ length: Number(size.x.toFixed(3)), breadth: Number(size.z.toFixed(3)), height: Number(size.y.toFixed(3)), opacity: mat.opacity, color: '#' + mat.color.getHexString() });
-      setObjectCount(objectsRef.current.length); setMeshTabAvailable(true); setShowMeshTab(true); setMeshEditActive(false); setMeshParts((resultMesh!.userData.sourceParts as THREE.Mesh[]).map(part=>({name:part.name,position:part.position.clone()})));
-      setStatus('Boolean Union complete: merged mesh workspace is ready');
+      const resultMaterial = resultMesh.material as THREE.MeshStandardMaterial;
+      setInspector({
+        length: Number(size.x.toFixed(3)),
+        breadth: Number(size.z.toFixed(3)),
+        height: Number(size.y.toFixed(3)),
+        opacity: resultMaterial.opacity,
+        color: '#' + resultMaterial.color.getHexString(),
+      });
+      temporary.length = 0;
+      setObjectCount(objectsRef.current.length);
+      setMeshTabAvailable(true);
+      setShowMeshTab(true);
+      setMeshEditActive(false);
+      setMeshParts(sourceParts.map(part => ({ name: part.name, position: part.position.clone() })));
+      setStatus('Boolean Union completed. Source objects were preserved in the mesh-part list.');
     } catch (error) {
-      if (resultMesh) { resultMesh.geometry.dispose(); }
-      setStatus('Boolean Union failed: ' + (error instanceof Error ? error.message : 'unsupported geometry'));
+      if (resultMesh) resultMesh.geometry.dispose();
+      temporary.forEach(brush => {
+        brush.geometry.dispose();
+        (brush.material as THREE.Material).dispose();
+      });
+      setStatus('Boolean Union failed safely. Original objects were kept: ' + (error instanceof Error ? error.message : 'unsupported or non-manifold geometry'));
     }
   };
 
@@ -714,7 +787,7 @@ export default function App() {
             {!showGrid && <div className="grid-off" />}
             {tool === 'add' && <div className="viewport-tip">＋ Click the stage to place a {shape}</div>}
             {tool === 'brush' && <div className="viewport-tip">✎ Drag on an object to paint</div>}{tool === 'text' && <div className="viewport-tip">T Click the stage to place text</div>}
-             {selectedRef.current && <div className="floating-inspector" onPointerDown={event => event.stopPropagation()}>
+             {selectedRef.current && <div ref={inspectorElementRef} className="floating-inspector" onPointerDown={event => event.stopPropagation()}>
                <div className="floating-inspector-head"><strong>{selectedName}</strong><span>OBJECT</span></div>
                <div className="floating-inspector-grid">
                  <label>X · Length<input type="number" min="0.001" step="any" value={dimensionDrafts.length} onChange={event => setDimensionDrafts(current => ({ ...current, length: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.length); if (dimensionDrafts.length.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('x', value); else setDimensionDrafts(current => ({ ...current, length: inspector.length.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
