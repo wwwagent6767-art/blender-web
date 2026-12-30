@@ -128,6 +128,8 @@ function testBoxAndCircleSelection() {
   assert(boundsHits.includes(large), 'Box selection must detect projected bounds crossing marquee');
   const circleBoundsHits = selectInCircle([large], camera, 800, 600, 485, 300, 12);
   assert(circleBoundsHits.includes(large), 'Circle selection must detect projected bounds crossing brush');
+  assert(selectAll([hiddenChild]).items.length === 0, 'Select All must ignore children of hidden parents');
+  assert(invertSelection([hiddenChild], deselectAll()).items.length === 0, 'Invert selection must ignore children of hidden parents');
   assert(selectInBox([hiddenChild], camera, 800, 600, { x1: 0, y1: 0, x2: 800, y2: 600 }).length === 0,
     'Box selection must ignore children of hidden parents');
   assert(selectInCircle([hiddenChild], camera, 800, 600, 400, 300, 400).length === 0,
