@@ -66,16 +66,168 @@ export class DefaultMeshApplier {
 }
 
 function makeRig(template: ReferenceRig['template'], scope: ReferenceScope): ReferenceRig {
+  return createDetailedReferenceRig(template, scope);
+}
+
+export interface SurfaceRigNode {
+  id: string;
+  role: RigNodeRole;
+  x: number;
+  y: number;
+  parentId: string | null;
+}
+
+export interface SurfaceRig {
+  id: string;
+  objectId: string;
+  side: SurfaceSide;
+  anchor: { u: number; v: number };
+  /** Normalized bounds on the clicked surface. Reference Rig never changes during fitting. */
+  bounds: { u0: number; v0: number; u1: number; v1: number };
+  nodes: SurfaceRigNode[];
+  sourceFaceIndex: number | null;
+  fit: { scaleU: number; scaleV: number; fittedToReferenceRigId: string | null };
+}
+
+export interface RigFitResult {
+  referenceRigId: string;
+  surfaceRig: SurfaceRig;
+  referenceBounds: { width: number; height: number };
+  surfaceBounds: { width: number; height: number };
+  scale: { u: number; v: number };
+  decision: 'fitted' | 'needs-confirmation';
+  reason: string;
+}
+
+/** Creates a detailed normalized reference skeleton. It is a structural scaffold, not semantic anatomy. */
+export function createDetailedReferenceRig(
+  template: ReferenceRig['template'],
+  scope: ReferenceScope,
+  contentBounds: ReferenceImageAnalysis['contentBounds'] = { x: 0, y: 0, width: 1, height: 1 },
+): ReferenceRig {
   const nodes: ReferenceRigNode[] = [
     { id: 'root', role: 'root', x: 0.5, y: 0.5, parentId: null },
-    { id: 'upper', role: 'joint', x: 0.5, y: 0.28, parentId: 'root' },
-    { id: 'lower', role: 'joint', x: 0.5, y: 0.72, parentId: 'root' },
-    { id: 'left-anchor', role: 'surface-anchor', x: 0.2, y: 0.5, parentId: 'root' },
-    { id: 'right-anchor', role: 'surface-anchor', x: 0.8, y: 0.5, parentId: 'root' },
-    { id: 'top-anchor', role: 'endpoint', x: 0.5, y: 0.05, parentId: 'upper' },
-    { id: 'bottom-anchor', role: 'endpoint', x: 0.5, y: 0.95, parentId: 'lower' },
   ];
-  return { id: 'default-reference-rig', template, scope, nodes, confidence: 0.2, requiresConfirmation: true };
+  const rows = 9;
+  const columns = 7;
+  for (let row = 0; row < rows; row++) {
+    for (let column = 0; column < columns; column++) {
+      const id = `grid-${row}-${column}`;
+      const parentId = row === 0 ? 'root' : `grid-${row - 1}-${column}`;
+      nodes.push({
+        id,
+        role: column === 0 || column === columns - 1 || row === 0 || row === rows - 1 ? 'surface-anchor' : 'joint',
+        x: contentBounds.x + (column / (columns - 1)) * contentBounds.width,
+        y: contentBounds.y + (row / (rows - 1)) * contentBounds.height,
+        parentId,
+      });
+    }
+  }
+  const centerColumn = Math.floor(columns / 2);
+  const landmarks = [
+    ['top', centerColumn, 0], ['upper-center', centerColumn, 2],
+    ['center', centerColumn, 4], ['lower-center', centerColumn, 6],
+    ['bottom', centerColumn, 8], ['left-mid', 0, 4], ['right-mid', 6, 4],
+    ['upper-left', 1, 2], ['upper-right', 5, 2], ['lower-left', 1, 6], ['lower-right', 5, 6],
+  ] as const;
+  for (const [id, column, row] of landmarks) {
+    nodes.push({
+      id: `landmark-${id}`, role: 'endpoint',
+      x: contentBounds.x + (column / (columns - 1)) * contentBounds.width,
+      y: contentBounds.y + (row / (rows - 1)) * contentBounds.height,
+      parentId: `grid-${row}-${column}`,
+    });
+  }
+  return {
+    id: 'default-reference-rig', template, scope, nodes,
+    confidence: 0.2, requiresConfirmation: true,
+  };
+}
+
+export class SurfaceRigApplier {
+  create(hit: SurfaceHitRecord): SurfaceRig {
+    const anchor = hit.uv
+      ? { u: clamp01(hit.uv[0]), v: clamp01(1 - hit.uv[1]) }
+      : surfaceAnchorFromRegion(hit);
+    const nodes: SurfaceRigNode[] = [];
+    const rows = 5;
+    const columns = 5;
+    for (let row = 0; row < rows; row++) {
+      for (let column = 0; column < columns; column++) {
+        nodes.push({
+          id: `surface-${row}-${column}`,
+          role: row === 0 || row === rows - 1 || column === 0 || column === columns - 1 ? 'surface-anchor' : 'joint',
+          x: column / (columns - 1),
+          y: row / (rows - 1),
+          parentId: row === 0 ? null : `surface-${row - 1}-${column}`,
+        });
+      }
+    }
+    return {
+      id: `surface-rig-${hit.objectId}-${hit.timestamp}`,
+      objectId: hit.objectId,
+      side: hit.side,
+      anchor,
+      bounds: { u0: 0, v0: 0, u1: 1, v1: 1 },
+      nodes,
+      sourceFaceIndex: hit.faceIndex,
+      fit: { scaleU: 1, scaleV: 1, fittedToReferenceRigId: null },
+    };
+  }
+
+  fit(reference: ReferenceRig, mesh: ReferenceMeshPlan, surface: SurfaceRig): RigFitResult {
+    const imageWidth = Math.max(1e-4, mesh.normalizedBounds.width * mesh.imageAspect);
+    const imageHeight = Math.max(1e-4, mesh.normalizedBounds.height);
+    const aspect = imageWidth / imageHeight;
+    let width = 1;
+    let height = 1;
+    if (aspect >= 1) height = 1 / aspect;
+    else width = aspect;
+    // Keep the clicked point as the centre of the fitted patch; clamp the patch to the surface.
+    const centerU = clampRange(surface.anchor.u, width / 2, 1 - width / 2);
+    const centerV = clampRange(surface.anchor.v, height / 2, 1 - height / 2);
+    const bounds = {
+      u0: centerU - width / 2, v0: centerV - height / 2,
+      u1: centerU + width / 2, v1: centerV + height / 2,
+    };
+    const fittedNodes = surface.nodes.map(node => ({
+      ...node,
+      x: bounds.u0 + node.x * width,
+      y: bounds.v0 + node.y * height,
+    }));
+    const fittedSurface: SurfaceRig = {
+      ...surface,
+      bounds,
+      nodes: fittedNodes,
+      fit: { scaleU: width, scaleV: height, fittedToReferenceRigId: reference.id },
+    };
+    const uncertain = reference.scope === 'unknown' || surface.side === 'unknown';
+    return {
+      referenceRigId: reference.id,
+      surfaceRig: fittedSurface,
+      referenceBounds: { width: imageWidth, height: imageHeight },
+      surfaceBounds: { width, height },
+      scale: { u: width, v: height },
+      decision: uncertain ? 'needs-confirmation' : 'fitted',
+      reason: uncertain
+        ? 'The surface rig was fitted structurally, but ambiguous image scope or surface orientation requires confirmation.'
+        : 'Reference Rig stayed unchanged. Only the clicked Surface Rig was resized to the reference aspect and content bounds.',
+    };
+  }
+}
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0.5));
+}
+
+function clampRange(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function surfaceAnchorFromRegion(hit: SurfaceHitRecord): { u: number; v: number } {
+  if (hit.side === 'top' || hit.side === 'bottom') return { u: clamp01(hit.region.u), v: clamp01(hit.region.w) };
+  if (hit.side === 'left' || hit.side === 'right') return { u: clamp01(hit.region.z), v: clamp01(hit.region.y) };
+  return { u: clamp01(hit.region.x), v: clamp01(hit.region.y) };
 }
 
 export function analyzeReferenceImage(dataUrl: string): Promise<ReferenceImageAnalysis> {
