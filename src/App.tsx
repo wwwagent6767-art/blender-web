@@ -500,7 +500,7 @@ export default function App() {
         const orientation = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), worldNormal));
         const bounds = mesh.geometry.boundingBox?.clone() ?? new THREE.Box3().setFromBufferAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute);
         const extent = bounds.getSize(new THREE.Vector3()); const span = Math.max(extent.x, extent.y, extent.z, 0.1) * 0.72;
-        const aspect = Math.max(0.1, image.naturalWidth / Math.max(1, image.naturalHeight));
+        const aspect = Math.max(0.1, canvas.width / Math.max(1, canvas.height));
         const decalGeometry = new DecalGeometry(mesh, worldPoint, orientation, new THREE.Vector3(span, span / aspect, Math.max(span, span / aspect) * 0.22));
         decalGeometry.applyMatrix4(mesh.matrixWorld.clone().invert());
         const old = mesh.getObjectByName('__reference_image_decal');
