@@ -792,3 +792,16 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .floating-inspector:after{content:"";position:absolute;left:calc(50% - 7px);bottom:-8px;width:14px;height:14px;background:#242c36;border-right:1px solid #667487;border-bottom:1px solid #667487;transform:rotate(45deg)}
 .floating-inspector-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:9px;border-bottom:1px solid #ffffff18}.floating-inspector-head strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}.floating-inspector-head span{font-size:9px;letter-spacing:.1em;color:#e8a16d;font-weight:800}
 .floating-inspector-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:10px 0}.floating-inspector-grid label,.floating-opacity,.floating-color{display:flex;flex-direction:column;gap:5px;color:#9eabba;font-size:9px;font-weight:700;letter-spacing:.04em}.floating-inspector input[type=number]{width:100%;min-width:0;box-sizing:border-box;background:#171d25;color:#f4f6fa;border:1px solid #465364;border-radius:5px;padding:7px 5px;font:600 12px ui-monospace,monospace;outline:none}.floating-inspector input:focus{border-color:#e69a63;box-shadow:0 0 0 2px #e69a6325}.floating-opacity{margin:9px 0}.floating-opacity span,.floating-color span{display:flex;justify-content:space-between;align-items:center}.floating-opacity b{color:#e6a16d}.floating-opacity input[type=range]{width:100%;accent-color:#e69a63}.floating-color{flex-direction:row;align-items:center;justify-content:space-between;margin:9px 0}.floating-color input{width:38px;height:26px;padding:0;border:1px solid #596777;background:transparent;border-radius:4px}.floating-inspector-section{margin-top:10px;color:#e6a16d;font-size:9px;font-weight:800;letter-spacing:.12em}
+
+/* Scene workflow additions inspired by Blueprint3D Modern */
+.top-actions{flex-wrap:nowrap;gap:5px}
+.top-actions .top-button{white-space:nowrap;padding-inline:8px}
+.stage-controls{gap:4px}
+.stage-controls button{padding:4px 8px;border-radius:4px;font-size:9px}
+.floating-object-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:9px 0 10px}
+.floating-object-actions button{min-width:0;padding:6px 5px;border:1px solid #536071;border-radius:5px;background:#343d49;color:#e8edf4;font-size:10px;font-weight:700}
+.floating-object-actions button:hover{border-color:#d18a5c;background:#3d4855}
+.floating-object-actions .danger-action{border-color:#754b4b;background:#382b30;color:#ffb6ad}
+.floating-object-actions .danger-action:hover{border-color:#d36b60;background:#4a3034}
+.floating-inspector input:disabled{opacity:.45;cursor:not-allowed}
+@media(max-width:1250px){.top-actions .save-state{display:none}.top-actions .top-button{padding-inline:6px;font-size:9px}}
