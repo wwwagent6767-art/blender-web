@@ -823,3 +823,16 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .mesh-vector-toggle{display:flex;align-items:center;gap:9px;padding:10px;border:1px solid #55728a;border-radius:6px;background:#202d38;color:#d9e9f6;cursor:pointer}
 .mesh-vector-toggle input{width:16px;height:16px;accent-color:#73c7ff}
 .mesh-vector-toggle span{display:flex;flex-direction:column;gap:3px}.mesh-vector-toggle b{font-size:10px}.mesh-vector-toggle small{color:#9eb3c4;font-size:9px;line-height:1.4}
+
+
+/* Distinct, compact 2D and 3D shape library categories */
+.shape-category-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:9px 0 10px;padding:3px;border:1px solid #3a4049;border-radius:7px;background:#202329}
+.shape-category-tabs button{display:flex;align-items:center;justify-content:center;gap:7px;min-height:31px;border:1px solid transparent;border-radius:5px;background:transparent;color:#9da5b1;font-size:10px;font-weight:650;cursor:pointer}
+.shape-category-tabs button.selected{background:#3a414c;border-color:#657080;color:#f1f4f8;box-shadow:0 1px 3px #0005}
+.shape-category-tabs small{font-size:9px;color:#e9b17d}
+.shape-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.shape-button{min-height:62px;border:1px solid #353b45;border-radius:6px;background:#292e36;color:#d8dee8;transition:background .14s,border-color .14s,transform .14s}
+.shape-button:hover{background:#343c48;border-color:#647487;transform:translateY(-1px)}
+.shape-button.chosen{background:#3b4654;border-color:#e6a66f;color:#fff}
+.shape-button strong{font-size:22px;line-height:1.05;font-weight:500}
+.shape-button span{font-size:8px;line-height:1.25;text-align:center;white-space:normal;overflow-wrap:anywhere;min-height:20px}
