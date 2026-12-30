@@ -954,3 +954,83 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .stack-check input[type=checkbox] { accent-color: #e69a63; }
 .stack-axis-row { grid-column: 1 / -1; display: flex; gap: 10px; }
 .limit-grid label { display: grid !important; grid-template-columns: 14px 36px minmax(0, 1fr); align-items: center; gap: 3px !important; }
+
+
+/* Usability polish: cooler neutral controls with restrained orange accents */
+:root {
+  --accent: #72b9f2;
+  --accent-strong: #4d9fe3;
+  --accent-soft: #253b50;
+}
+.range-control,
+.property-inspector input[type=range],
+.hue-row input,
+.floating-opacity input[type=range],
+.custom-side-control input,
+.custom-shape-builder>input[type=range],
+.stack-params input[type=range] {
+  accent-color: #78bdf2;
+}
+.top-button.clear-screen-button {
+  border: 1px solid #8b5b43;
+  background: #3a2b25;
+  color: #ffc49e;
+}
+.top-button.clear-screen-button:hover:not(:disabled) {
+  border-color: #e49a68;
+  background: #50372a;
+}
+.stage-controls button[title="Zoom in"],
+.stage-controls button[title="Zoom out"] {
+  border: 1px solid #4a647b;
+  background: #263747;
+  color: #d9edff;
+  font-weight: 700;
+}
+.stage-controls button[title="Zoom in"]:hover,
+.stage-controls button[title="Zoom out"]:hover {
+  border-color: #83c5f4;
+  background: #304b62;
+}
+.floating-color-control {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 9px 0;
+  padding: 9px;
+  border: 1px solid #455365;
+  border-radius: 6px;
+  background: #1b222c;
+}
+.floating-color-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #e8edf4;
+  font-size: 10px;
+  font-weight: 750;
+}
+.floating-color-title code {
+  margin-left: auto;
+  color: #aebdce;
+  font: 10px ui-monospace, monospace;
+}
+.floating-color-title i {
+  width: 22px;
+  height: 18px;
+  border: 1px solid #8190a1;
+  border-radius: 4px;
+}
+.color-channel {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  color: #c7d1dc;
+  font-size: 9px;
+  font-weight: 800;
+}
+.color-channel input[type=range] { width: 100%; min-width: 0; }
+.color-channel-r input { accent-color: #e87979; }
+.color-channel-g input { accent-color: #70c995; }
+.color-channel-b input { accent-color: #72b7f0; }
