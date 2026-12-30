@@ -243,7 +243,7 @@ export default function App() {
 
   const bumpScene = useCallback(() => setSceneRevision((v) => v + 1), []);
 
-  const getAdaptiveRiggingContext = useCallback((): RiggingContext => {
+  const getAdaptiveRiggingContext = useCallback((overrides: Partial<RiggingContext> = {}): RiggingContext => {
     const selected = selectedRef.current;
     const positionAttribute = selected?.geometry.getAttribute('position');
     return {
@@ -252,6 +252,7 @@ export default function App() {
       meshComplexity: positionAttribute?.count ?? 0,
       isMirrored: Boolean(selected && selected.scale.x < 0),
       hasExistingRig: Boolean(selected?.userData.rig || selected?.userData.skeleton),
+      ...overrides,
     };
   }, []);
 
@@ -270,10 +271,10 @@ export default function App() {
     }
   }, [getAdaptiveRiggingContext]);
 
-  const submitAdaptiveFeedback = useCallback(async (action: RiggingAction, accepted: boolean) => {
+  const submitAdaptiveFeedback = useCallback(async (action: RiggingAction, accepted: boolean, contextOverrides: Partial<RiggingContext> = {}) => {
     setMlBusy(true);
     try {
-      await adaptiveRiggingAssistant.recordFeedback(action, accepted, getAdaptiveRiggingContext());
+      await adaptiveRiggingAssistant.recordFeedback(action, accepted, getAdaptiveRiggingContext(contextOverrides));
       await refreshAdaptiveSuggestions();
     } catch (error) {
       setMlMessage('Could not save feedback: ' + String(error));
@@ -1109,7 +1110,32 @@ export default function App() {
       if (hit?.object instanceof THREE.Mesh) {
         const mesh = hit.object;
         const surfaceRecord = surfaceTrackerRef.current.record(hit, camera);
-        if (surfaceRecord) { setLastSurfaceHit(surfaceRecord); const surfaceApplier = new SurfaceRigApplier(); const createdSurfaceRig = surfaceApplier.create(surfaceRecord); setSurfaceRig(createdSurfaceRig); const analysis = referenceAnalysisRef.current; if (analysis) { setReferenceMatch(matchReferenceToSurface(analysis, surfaceRecord)); setRigFitResult(surfaceApplier.fit(analysis.rig, analysis.mesh, createdSurfaceRig)); } else { setRigFitResult(null); } }
+        if (surfaceRecord) {
+           setLastSurfaceHit(surfaceRecord);
+           const surfaceApplier = new SurfaceRigApplier();
+           const createdSurfaceRig = surfaceApplier.create(surfaceRecord);
+           setSurfaceRig(createdSurfaceRig);
+           const analysis = referenceAnalysisRef.current;
+           if (analysis) {
+             setReferenceMatch(matchReferenceToSurface(analysis, surfaceRecord));
+             const localBounds = mesh.geometry.boundingBox ?? new THREE.Box3().setFromBufferAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute);
+             const localSize = localBounds.getSize(new THREE.Vector3());
+             const scale = mesh.scale;
+             const dimensions = new THREE.Vector3(localSize.x * Math.abs(scale.x), localSize.y * Math.abs(scale.y), localSize.z * Math.abs(scale.z));
+             const targetAspect = surfaceRecord.side === 'top' || surfaceRecord.side === 'bottom'
+               ? dimensions.x / Math.max(1e-4, dimensions.z)
+               : surfaceRecord.side === 'left' || surfaceRecord.side === 'right'
+                 ? dimensions.z / Math.max(1e-4, dimensions.y)
+                 : dimensions.x / Math.max(1e-4, dimensions.y);
+             const fit = surfaceApplier.fit(analysis.rig, analysis.mesh, createdSurfaceRig, targetAspect);
+             setRigFitResult(fit);
+             if (fit.shapeMismatch) {
+               setStatus('Reference shape mismatch: preserving the existing rig proportions and cropping the image instead of deforming the rig.');
+             }
+           } else {
+             setRigFitResult(null);
+           }
+         }
         if(mergeQueueRef.current.length&&!mesh.userData.isText&&!mergeQueueRef.current.includes(mesh)){pendingMergeRef.current=mesh;setMergePrompt({first:mergeQueueRef.current.map(m=>m.name).join(', '),second:mesh.name});}
         if (event.shiftKey) {
           const next = toggleSelection(selectionRef.current, mesh);
@@ -2990,7 +3016,7 @@ export default function App() {
                  <span>{referenceAnalysis.rig.template.replace('-', ' ')} · {referenceAnalysis.rig.scope} scope</span>
                  <span>{referenceAnalysis.width} × {referenceAnalysis.height}px · {referenceAnalysis.rig.nodes.length} detailed reference nodes</span>
                  <small>{referenceAnalysis.warnings[0]}</small>
-                 {referenceMatch && <div className="reference-match-result"><b>Surface match: {referenceMatch.matchedSide.toUpperCase()}</b><span>{referenceMatch.decision} · {Math.round(referenceMatch.confidence * 100)}% heuristic confidence</span><small>{referenceMatch.reason}</small></div>}{surfaceRig && <div className="reference-match-result"><b>Surface Rig: {surfaceRig.nodes.length} nodes</b><span>Face {surfaceRig.sourceFaceIndex ?? 'N/A'} · {surfaceRig.side}</span>{rigFitResult && <><span>Fitted patch: {(rigFitResult.scale.u * 100).toFixed(1)}% × {(rigFitResult.scale.v * 100).toFixed(1)}% of surface</span><small>{rigFitResult.reason}</small></>}</div>}
+                 {referenceMatch && <div className="reference-match-result"><b>Surface match: {referenceMatch.matchedSide.toUpperCase()}</b><span>{referenceMatch.decision} · {Math.round(referenceMatch.confidence * 100)}% heuristic confidence</span><small>{referenceMatch.reason}</small></div>}{rigFitResult?.shapeMismatch && <div className="reference-match-result"><b>Shape mismatch · default feedback: NOT USEFUL</b><span>Rig proportions preserved · reference image cropped to fit</span><small>The reference image cannot force the existing rig to change shape.</small><div className="mesh-action-row"><button className="paint-mode" onClick={() => void submitAdaptiveFeedback('default-rigging-system', false, { referenceAspectRatio: referenceAnalysis.aspect, rigAspectRatio: rigFitResult.surfaceBounds.width / Math.max(1e-4, rigFitResult.surfaceBounds.height), shapeMismatch: true })}>Not useful · default</button><button className="paint-mode" onClick={() => void submitAdaptiveFeedback('default-rigging-system', true, { referenceAspectRatio: referenceAnalysis.aspect, rigAspectRatio: rigFitResult.surfaceBounds.width / Math.max(1e-4, rigFitResult.surfaceBounds.height), shapeMismatch: true })}>Useful</button></div></div>}{surfaceRig && <div className="reference-match-result"><b>Surface Rig: {surfaceRig.nodes.length} nodes</b><span>Face {surfaceRig.sourceFaceIndex ?? 'N/A'} · {surfaceRig.side}</span>{rigFitResult && <><span>Fitted patch: {(rigFitResult.scale.u * 100).toFixed(1)}% × {(rigFitResult.scale.v * 100).toFixed(1)}% of surface</span><small>{rigFitResult.reason}</small></>}</div>}
                </div>}
                {referenceImage && <div className="reference-apply-prompt">
                  <strong>Reference image available</strong>
