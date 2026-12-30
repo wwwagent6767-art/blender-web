@@ -549,6 +549,10 @@ export default function App() {
       setStatus('Boolean Union needs at least two solid mesh objects.');
       return;
     }
+    if (source.some(mesh => mesh.userData.locked)) {
+      setStatus('Unlock every source object before running Boolean Union.');
+      return;
+    }
 
     const temporary: Brush[] = [];
     let resultMesh: THREE.Mesh | null = null;
