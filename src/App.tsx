@@ -3509,7 +3509,7 @@ export default function App() {
               <p className="panel-hint">Learns from explicit useful / not useful feedback. Scene geometry and object names are not uploaded. Suggestions never change a rig automatically.</p>
               <div className="stack-add-row">
                 <button className="part2-btn" disabled={mlBusy} onClick={() => void refreshAdaptiveSuggestions()}>Refresh</button>
-                <button className="part2-btn" disabled={mlBusy || mlFeedbackCount < 12} onClick={() => void trainAdaptiveModel()}>Recalculate rankings</button>
+                <button className="part2-btn" disabled={mlBusy || mlFeedbackCount === 0} onClick={() => void trainAdaptiveModel()}>Recalculate rankings</button>
               </div>
               <p className="panel-hint">{mlMessage}</p>
               {mlSuggestions.length === 0 ? (
