@@ -1326,8 +1326,10 @@ export default function App() {
       const end = new THREE.Vector3(bx, by, bz);
       const direction = new THREE.Vector3().subVectors(end, start);
       const g = new THREE.CylinderGeometry(endRadius, radius, direction.length(), 10, 1);
-      g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
-      g.position.copy(start.add(end).multiplyScalar(0.5));
+      const midpoint = start.add(end).multiplyScalar(0.5);
+      const orientation = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+      g.applyQuaternion(orientation);
+      g.translate(midpoint.x, midpoint.y, midpoint.z);
       parts.push(g);
     };
 
