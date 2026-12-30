@@ -343,6 +343,20 @@ function testHistoryManager() {
   history.undo();
   assert(String(mesh.name) === 'Cube' && Boolean(mesh.userData.flagged) === false, 'Batch undo failed');
 
+  // Failed batch execution must roll back earlier commands.
+  const rollbackMesh = makeTestMesh('Rollback', 0, 0, 0);
+  const rollbackBatch = new BatchCommand('Failing batch', [
+    new PropertyCommand('Set name', 'Rollback', 'Changed', (v) => { rollbackMesh.name = v; }),
+    {
+      label: 'Intentional failure',
+      execute: () => { throw new Error('expected test failure'); },
+      undo: () => {},
+    },
+  ]);
+  let batchFailed = false;
+  try { rollbackBatch.execute(); } catch { batchFailed = true; }
+  assert(batchFailed && rollbackMesh.name === 'Rollback', 'Failed batch must roll back completed commands');
+
   // Trim test (maxEntries = 5)
   for (let i = 0; i < 8; i++) {
     history.execute(new PropertyCommand(`Op ${i}`, i, i + 1, () => {}));
