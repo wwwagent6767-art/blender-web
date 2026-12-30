@@ -344,14 +344,39 @@ export class BatchCommand implements Command {
   }
 
   execute(): void {
-    for (let i = 0; i < this.commands.length; i++) {
-      this.commands[i].execute();
+    let completed = 0;
+    try {
+      for (; completed < this.commands.length; completed++) {
+        this.commands[completed].execute();
+      }
+    } catch (error) {
+      // Roll back every command that completed before the failure so a batch
+      // never leaves the document in a half-applied state.
+      for (let i = completed - 1; i >= 0; i--) {
+        try {
+          this.commands[i].undo();
+        } catch {
+          // Preserve the original execution error; callers can report it.
+        }
+      }
+      throw error;
     }
   }
 
   undo(): void {
-    for (let i = this.commands.length - 1; i >= 0; i--) {
-      this.commands[i].undo();
+    let next = this.commands.length - 1;
+    try {
+      for (; next >= 0; next--) this.commands[next].undo();
+    } catch (error) {
+      // Restore commands already undone if a later undo operation fails.
+      for (let i = next + 1; i < this.commands.length; i++) {
+        try {
+          this.commands[i].execute();
+        } catch {
+          // Preserve the original undo error.
+        }
+      }
+      throw error;
     }
   }
 
