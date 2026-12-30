@@ -1,5 +1,6 @@
 import {
   createDetailedReferenceRig,
+  getCenteredReferenceCrop,
   SurfaceRigApplier,
   type ReferenceImageAnalysis,
 } from '../src/editor/referenceRig';
@@ -40,5 +41,15 @@ approx(result.surfaceRig.bounds.u0, 0, 'Fitted surface left bound');
 approx(result.surfaceRig.bounds.v0, 0.21875, 'Fitted surface top bound');
 assert(JSON.stringify(referenceRig.nodes) === originalReferenceNodes, 'Reference rig must remain unchanged during fitting');
 assert(surfaceRig.bounds.u1 - surfaceRig.bounds.u0 === 1, 'Original surface rig should remain unchanged');
+
+const mismatch = applier.fit(referenceRig, meshPlan, surfaceRig, 1);
+assert(mismatch.shapeMismatch, 'A reference aspect that differs from the rig should be rejected as a shape change');
+assert(mismatch.decision === 'shape-mismatch-fitted', 'Shape mismatch should use the safe crop-fit path');
+approx(mismatch.surfaceBounds.width / mismatch.surfaceBounds.height, 1, 'Rig aspect should be preserved');
+const crop = getCenteredReferenceCrop(2, 1);
+approx(crop.u0, 0.25, 'Wide reference crop left edge');
+approx(crop.u1, 0.75, 'Wide reference crop right edge');
+approx(crop.v0, 0, 'Wide reference crop top edge');
+approx(crop.v1, 1, 'Wide reference crop bottom edge');
 
 console.log('PASS detailed reference rig and adaptive surface rig fitting');
