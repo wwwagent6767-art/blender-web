@@ -15,6 +15,7 @@ export const RIGGING_ACTIONS = [
   'apply-constraints',
   'organize-hierarchy',
   'default-rigging-system',
+  'default-machine-system',
 ] as const;
 
 export type RiggingAction = (typeof RIGGING_ACTIONS)[number];
