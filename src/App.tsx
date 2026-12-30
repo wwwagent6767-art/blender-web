@@ -92,6 +92,14 @@ export default function App() {
   const [meshParts,setMeshParts]=useState<{name:string;position:THREE.Vector3}[]>([]);
   const [showShapePalette,setShowShapePalette]=useState(true);
   const [shapeCategory,setShapeCategory]=useState<'2d'|'3d'>('2d');
+  const [customShapeType,setCustomShapeType]=useState<'prism'|'pyramid'|'frustum'>('prism');
+  const [customSides,setCustomSides]=useState(6);
+  const [customLength,setCustomLength]=useState(2);
+  const [customBreadth,setCustomBreadth]=useState(2);
+  const [customHeight,setCustomHeight]=useState(2);
+  const [customRotation,setCustomRotation]=useState(0);
+  const [customColor,setCustomColor]=useState('#6587ff');
+  const [customSmooth,setCustomSmooth]=useState(false);
   const [polygonPointCount,setPolygonPointCount]=useState(0);
   const polygonPointsRef=useRef<THREE.Vector2[]>([]);
   const meshEditBackupRef=useRef<{mesh:THREE.Mesh;geometry:THREE.BufferGeometry;material:THREE.Material|THREE.Material[]}|null>(null);
@@ -628,6 +636,40 @@ export default function App() {
     setStatus(next === 'add' ? 'Choose a point on the stage to place the selected shape' : next === 'brush' ? 'Paint directly on an object surface' : next==='polygon'?'Click the stage to add polygon corners. Finish with the button.':'Select an object or apply the active color');
   };
 
+  const createCustomShape = () => {
+    const scene=sceneRef.current;
+    if(!scene)return;
+    const sides=Math.max(3,Math.min(32,Math.round(customSides)));
+    const length=Math.max(.1,Math.min(50,customLength));
+    const breadth=Math.max(.1,Math.min(50,customBreadth));
+    const height=Math.max(.1,Math.min(50,customHeight));
+    const topRadius=customShapeType==='pyramid'?0:customShapeType==='frustum'?.58:1;
+    const geometry=new THREE.CylinderGeometry(topRadius,1,1,sides,1,false);
+    geometry.scale(length/2,height,breadth/2);
+    geometry.rotateY(THREE.MathUtils.degToRad(customRotation));
+    geometry.computeVertexNormals();
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    const material=new THREE.MeshStandardMaterial({color:customColor,roughness:.48,metalness:.08,flatShading:!customSmooth});
+    const mesh=new THREE.Mesh(geometry,material);
+    const typeLabel=customShapeType==='prism'?'Prism':customShapeType==='pyramid'?'Pyramid':'Frustum';
+    mesh.name=`Custom ${typeLabel} ${sides}-Side ${objectsRef.current.length+1}`;
+    mesh.castShadow=true;
+    mesh.receiveShadow=true;
+    if(wireframeRef.current){const lines=new THREE.LineSegments(new THREE.EdgesGeometry(geometry),new THREE.LineBasicMaterial({color:0x9ed8ff,transparent:true,opacity:.8}));lines.name='__mesh_wireframe';mesh.add(lines);}
+    const size=geometry.boundingBox!.getSize(new THREE.Vector3());
+    mesh.position.set(0,size.y/2,0);
+    scene.add(mesh);
+    objectsRef.current.push(mesh);
+    selectedRef.current=mesh;
+    setSelectedName(mesh.name);
+    setIsTextSelected(false);
+    setPosition({x:mesh.position.x,y:mesh.position.y,z:mesh.position.z});
+    setInspector({length:Number(size.x.toFixed(3)),breadth:Number(size.z.toFixed(3)),height:Number(size.y.toFixed(3)),opacity:1,color:customColor});
+    setObjectCount(objectsRef.current.length);
+    setStatus(`Created ${mesh.name} · ${customShapeType==='pyramid'?sides+1:sides+2} faces`);
+  };
+
   const finishPolygon = () => {
     const points=polygonPointsRef.current;const scene=sceneRef.current;
     if(!scene||points.length<3){setStatus('A 3D polygon needs at least three points.');return;}
@@ -1138,7 +1180,22 @@ export default function App() {
             <div className="shape-category-tabs"><button className={shapeCategory==='2d'?'selected':''} onClick={()=>setShapeCategory('2d')}>2D Shapes <small>12</small></button><button className={shapeCategory==='3d'?'selected':''} onClick={()=>setShapeCategory('3d')}>3D Shapes <small>10</small></button></div>
             <div className="shape-grid">{(shapeCategory==='2d'?SHAPES_2D:SHAPES_3D).map((item) => <button key={item.id} title={item.label} className={'shape-button ' + (shape === item.id ? 'chosen' : '')} onClick={() => { setShape(item.id); shapeRef.current = item.id; chooseTool('add'); }}><strong>{item.icon}</strong><span>{item.label}</span></button>)}</div>
           </div>}
-remove shape polygon
+          <div className="custom-shape-builder">
+            <div className="custom-builder-heading"><strong>CUSTOM SHAPE</strong><span>PARAMETRIC</span></div>
+            <p className="custom-builder-hint">Build a solid from a regular polygon profile. No manual vertex placement required.</p>
+            <label className="control-label">Construction type<select value={customShapeType} onChange={event=>setCustomShapeType(event.target.value as 'prism'|'pyramid'|'frustum')}><option value="prism">Prism · flat top</option><option value="pyramid">Pyramid · pointed top</option><option value="frustum">Frustum · tapered top</option></select></label>
+            <div className="custom-side-control"><label className="control-label">Polygon sides <strong>{customSides}</strong></label><input type="range" min="3" max="32" step="1" value={customSides} onChange={event=>setCustomSides(Number(event.target.value))}/><div className="custom-side-scale"><span>3 · Triangle</span><span>32 · Round</span></div></div>
+            <div className="custom-face-count"><span>Generated faces</span><strong>{customShapeType==='pyramid'?customSides+1:customSides+2}</strong><small>{customShapeType==='pyramid'?'side triangles + base':'side panels + top + base'}</small></div>
+            <div className="custom-dimension-grid">
+              <label>Length<input type="number" min="0.1" max="50" step="0.1" value={customLength} onChange={event=>setCustomLength(Number(event.target.value))}/></label>
+              <label>Breadth<input type="number" min="0.1" max="50" step="0.1" value={customBreadth} onChange={event=>setCustomBreadth(Number(event.target.value))}/></label>
+              <label>Height<input type="number" min="0.1" max="50" step="0.1" value={customHeight} onChange={event=>setCustomHeight(Number(event.target.value))}/></label>
+            </div>
+            <label className="control-label">Base rotation <strong>{customRotation}°</strong></label><input type="range" min="0" max="360" step="1" value={customRotation} onChange={event=>setCustomRotation(Number(event.target.value))}/>
+            <div className="custom-material-row"><label>Object color<input type="color" value={customColor} onChange={event=>setCustomColor(event.target.value)}/></label><label className="custom-smooth-toggle"><input type="checkbox" checked={customSmooth} onChange={event=>setCustomSmooth(event.target.checked)}/> Smooth shading</label></div>
+            <button className="model-action custom-create-button" onClick={createCustomShape}>＋ Create Custom Shape</button>
+            <p className="custom-builder-footnote">Creates and selects a new solid at the stage origin. You can then move, resize, duplicate or export it.</p>
+          </div>
           <div className="panel-divider" />
           <div className="panel-heading">PAINT & DRAW <span>03</span></div>
           <div className="paint-tool-row"><button className={!eraser ? 'paint-mode active' : 'paint-mode'} onClick={() => { setEraser(false); eraserRef.current = false; chooseTool('brush'); }}>✎ Brush</button><button className={eraser ? 'paint-mode active' : 'paint-mode'} onClick={() => { setEraser(true); eraserRef.current = true; chooseTool('brush'); }}>⌫ Eraser</button></div>
