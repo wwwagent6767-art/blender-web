@@ -69,7 +69,6 @@ export function bindGeometryToHumanoid(
   const positions = geometry.getAttribute('position');
   if (!positions || positions.count === 0) throw new Error('Cannot rig geometry without vertices.');
   rig.rootBone.updateMatrixWorld(true);
-  const boneIndex = new Map(rig.bones.map((bone, index) => [bone, index]));
   const segments = rig.bones.map((bone, index) => {
     const end = bone.getWorldPosition(new THREE.Vector3());
     const parent = bone.parent instanceof THREE.Bone ? bone.parent : bone;
