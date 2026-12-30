@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
+import { CapsuleGeometry } from 'three/examples/jsm/geometries/CapsuleGeometry.js';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ADDITION, Brush, Evaluator } from 'three-bvh-csg';
 
@@ -76,6 +77,7 @@ export default function App() {
   const [showMeshVectorPoints,setShowMeshVectorPoints]=useState(false);
   const [meshGeometryRevision,setMeshGeometryRevision]=useState(0);
   const vectorHandlesRef=useRef<THREE.Group|null>(null);
+  const meshVectorModeRef=useRef(false);
   const [meshParts,setMeshParts]=useState<{name:string;position:THREE.Vector3}[]>([]);
   const [showShapePalette,setShowShapePalette]=useState(true);
   const [polygonPointCount,setPolygonPointCount]=useState(0);
@@ -113,6 +115,7 @@ export default function App() {
   useEffect(() => { brushOpacityRef.current = brushOpacity; }, [brushOpacity]);
   useEffect(() => { brushHardnessRef.current = brushHardness; }, [brushHardness]);
   useEffect(() => { eraserRef.current = eraser; }, [eraser]);
+  useEffect(() => { meshVectorModeRef.current = meshEditActive && showMeshVectorPoints; }, [meshEditActive,showMeshVectorPoints]);
   useEffect(() => {
     const scene=sceneRef.current;
     const mesh=meshEditActive?selectedRef.current:null;
@@ -257,7 +260,7 @@ export default function App() {
         case 'cylinder': geometry = new THREE.CylinderGeometry(0.52, 0.52, 1.15, 40); break;
         case 'cone': geometry = new THREE.ConeGeometry(0.68, 1.3, 40); break;
         case 'torus': geometry = new THREE.TorusGeometry(0.52, 0.2, 18, 56); break;
-        case 'capsule': geometry = new THREE.CapsuleGeometry(0.42, 0.7, 8, 20); break;
+        case 'capsule': geometry = new CapsuleGeometry(0.42, 0.7, 8, 20); break;
         case 'icosahedron': geometry = new THREE.IcosahedronGeometry(0.72, 1); break;
         case 'octahedron': geometry = new THREE.OctahedronGeometry(0.78, 1); break;
         case 'dodecahedron': geometry = new THREE.DodecahedronGeometry(0.72, 0); break;
@@ -353,7 +356,7 @@ export default function App() {
       if (event.button !== 0) return;
       const ray = raycast(event);
       const pointHandles=vectorHandlesRef.current;
-      if(meshEditActive&&showMeshVectorPoints&&pointHandles){const pointHit=ray.intersectObjects(pointHandles.children,false)[0];if(pointHit?.object instanceof THREE.Mesh){const handle=pointHit.object;const mesh=selectedRef.current;if(mesh){const indices=handle.userData.vertexIndices as number[];const position=mesh.geometry.getAttribute('position');const localPosition=(handle.userData.localPosition as THREE.Vector3).clone();vectorPointDrag={mesh,handle,indices,base:indices.map(index=>new THREE.Vector3(position.getX(index),position.getY(index),position.getZ(index))),localPosition,startWorld:handle.position.clone(),plane:new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()),handle.position)};controls.enabled=false;try{renderer.domElement.setPointerCapture(event.pointerId);}catch{/* Pointer capture may be unavailable. */}event.preventDefault();return;}}}
+      if(meshVectorModeRef.current&&pointHandles){const pointHit=ray.intersectObjects(pointHandles.children,false)[0];if(pointHit?.object instanceof THREE.Mesh){const handle=pointHit.object;const mesh=selectedRef.current;if(mesh){const indices=handle.userData.vertexIndices as number[];const position=mesh.geometry.getAttribute('position');const localPosition=(handle.userData.localPosition as THREE.Vector3).clone();vectorPointDrag={mesh,handle,indices,base:indices.map(index=>new THREE.Vector3(position.getX(index),position.getY(index),position.getZ(index))),localPosition,startWorld:handle.position.clone(),plane:new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()),handle.position)};controls.enabled=false;try{renderer.domElement.setPointerCapture(event.pointerId);}catch{/* Pointer capture may be unavailable. */}event.preventDefault();return;}}}
       const hits = ray.intersectObjects(objectsRef.current, false);
       const hit = hits[0];
       if (toolRef.current === 'polygon') {
