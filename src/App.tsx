@@ -643,7 +643,7 @@ export default function App() {
     const length=Math.max(.1,Math.min(50,customLength));
     const breadth=Math.max(.1,Math.min(50,customBreadth));
     const height=Math.max(.1,Math.min(50,customHeight));
-    const topRadius=customShapeType==='pyramid'?0:customShapeType==='frustum'?.58:1;
+    const topRadius = customShapeType === 'pyramid' ? 0 : customShapeType === 'frustum' ? 0.58 : 1;
     const geometry=new THREE.CylinderGeometry(topRadius,1,1,sides,1,false);
     geometry.scale(length/2,height,breadth/2);
     geometry.rotateY(THREE.MathUtils.degToRad(customRotation));
