@@ -1,12 +1,63 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ADDITION, Brush, Evaluator } from 'three-bvh-csg';
+import {
+  ApplyTransformCommand,
+  BatchCommand,
+  CreateObjectsCommand,
+  DeleteObjectsCommand,
+  HistoryManager,
+  PropertyCommand,
+  TransformCommand,
+  type HistoryStatus,
+} from './editor/history';
+import {
+  applyObjectTransform,
+  captureTransform,
+  cloneMeshDeep,
+  disposeClipboardItem,
+  getObjectDimensions,
+  instantiateFromClipboard,
+  mirrorObjectAlongAxis,
+  resetObjectTransform,
+  serializeToClipboard,
+  transformsEqual,
+} from './editor/objectOps';
+import {
+  deselectAll,
+  invertSelection,
+  selectAll,
+  selectInBox,
+  selectInCircle,
+  selectSingle,
+  toggleSelection,
+  type SelectionState,
+} from './editor/selection';
+import {
+  applyPivotRotation,
+  applyPivotScale,
+  computePivotPosition,
+  DEFAULT_SNAP_SETTINGS,
+  snapPosition,
+  snapRotationRad,
+  snapScale,
+  toggleAxisLock,
+} from './editor/snapping';
+import type {
+  Axis,
+  AxisLockState,
+  ClipboardItem,
+  PivotMode,
+  SnapSettings,
+  TransformSnapshot,
+} from './editor/types';
 
 type ShapeKind = 'rectangle' | 'square' | 'circle' | 'ellipse' | 'triangle' | 'rightTriangle' | 'diamond' | 'pentagon' | 'hexagon' | 'octagon' | 'star' | 'arrow' | 'box' | 'sphere' | 'cylinder' | 'cone' | 'triangularPrism' | 'squarePyramid' | 'tetrahedron' | 'octahedron' | 'dodecahedron' | 'capsule';
-type ToolMode = 'select' | 'add' | 'brush' | 'text' | 'polygon';
+type ToolMode = 'select' | 'move' | 'rotate' | 'scale' | 'boxSelect' | 'circleSelect' | 'add' | 'brush' | 'text' | 'polygon';
 
 const SHAPES_2D: { id: ShapeKind; label: string; icon: string }[] = [
   { id: 'rectangle', label: 'Rectangle', icon: '▭' },
@@ -123,7 +174,152 @@ export default function App() {
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [status, setStatus] = useState('Ready');
 
+  // --- Object Control System state & refs ---
+  const historyRef = useRef<HistoryManager>(new HistoryManager(100));
+  const [historyStatus, setHistoryStatus] = useState<HistoryStatus>(() => historyRef.current.getStatus());
+  const selectionRef = useRef<SelectionState<THREE.Mesh>>({ items: [], active: null });
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [, setSceneRevision] = useState(0);
+  const selectionHelpersRef = useRef<Map<THREE.Mesh, THREE.BoxHelper>>(new Map());
+  const transformControlsRef = useRef<TransformControls | null>(null);
+  const pivotProxyRef = useRef<THREE.Object3D | null>(null);
+  const cursor3DRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
+  const cursorHelperRef = useRef<THREE.Group | null>(null);
+  const gizmoDraggingRef = useRef(false);
+  const clipboardRef = useRef<ClipboardItem[]>([]);
+  const [clipboardCount, setClipboardCount] = useState(0);
+
+  const [pivotMode, setPivotMode] = useState<PivotMode>('median');
+  const pivotModeRef = useRef<PivotMode>('median');
+  const [axisLock, setAxisLock] = useState<AxisLockState>({ x: true, y: true, z: true });
+  const axisLockRef = useRef<AxisLockState>({ x: true, y: true, z: true });
+  const [snapSettings, setSnapSettings] = useState<SnapSettings>(DEFAULT_SNAP_SETTINGS);
+  const snapSettingsRef = useRef<SnapSettings>(DEFAULT_SNAP_SETTINGS);
+  const [showSnapPanel, setShowSnapPanel] = useState(false);
+  const [uniformScale, setUniformScale] = useState(false);
+  const uniformScaleRef = useRef(false);
+  const [inspectorExpanded, setInspectorExpanded] = useState(true);
+  const [circleRadius, setCircleRadius] = useState(64);
+  const circleRadiusRef = useRef(64);
+  const [boxSelectRect, setBoxSelectRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [circleReticle, setCircleReticle] = useState<{ x: number; y: number } | null>(null);
+
+  const [transformState, setTransformState] = useState({
+    loc: { x: 0, y: 0, z: 0 },
+    rot: { x: 0, y: 0, z: 0 },
+    scale: { x: 1, y: 1, z: 1 },
+    visible: true,
+    locked: false,
+  });
+  const [nameDraft, setNameDraft] = useState('');
+  const [locDrafts, setLocDrafts] = useState({ x: '0.000', y: '0.000', z: '0.000' });
+  const [rotDrafts, setRotDrafts] = useState({ x: '0.0', y: '0.0', z: '0.0' });
+  const [scaleDrafts, setScaleDrafts] = useState({ x: '1.000', y: '1.000', z: '1.000' });
+
+  const bumpScene = useCallback(() => setSceneRevision((v) => v + 1), []);
+
+  useEffect(() => historyRef.current.subscribe(setHistoryStatus), []);
+  useEffect(() => { pivotModeRef.current = pivotMode; }, [pivotMode]);
+  useEffect(() => { axisLockRef.current = axisLock; }, [axisLock]);
+  useEffect(() => { snapSettingsRef.current = snapSettings; }, [snapSettings]);
+  useEffect(() => { uniformScaleRef.current = uniformScale; }, [uniformScale]);
+  useEffect(() => { circleRadiusRef.current = circleRadius; }, [circleRadius]);
+
   useEffect(() => { setDimensionDrafts({ length: inspector.length.toFixed(3), breadth: inspector.breadth.toFixed(3), height: inspector.height.toFixed(3) }); }, [inspector.length, inspector.breadth, inspector.height]);
+  useEffect(() => { setLocDrafts({ x: transformState.loc.x.toFixed(3), y: transformState.loc.y.toFixed(3), z: transformState.loc.z.toFixed(3) }); }, [transformState.loc.x, transformState.loc.y, transformState.loc.z]);
+  useEffect(() => { setRotDrafts({ x: transformState.rot.x.toFixed(1), y: transformState.rot.y.toFixed(1), z: transformState.rot.z.toFixed(1) }); }, [transformState.rot.x, transformState.rot.y, transformState.rot.z]);
+  useEffect(() => { setScaleDrafts({ x: transformState.scale.x.toFixed(3), y: transformState.scale.y.toFixed(3), z: transformState.scale.z.toFixed(3) }); }, [transformState.scale.x, transformState.scale.y, transformState.scale.z]);
+
+  const syncInspectorFromActive = useCallback((mesh: THREE.Mesh | null) => {
+    if (!mesh) {
+      setSelectedName('Nothing selected');
+      setNameDraft('');
+      setIsTextSelected(false);
+      setTransformState({ loc: { x: 0, y: 0, z: 0 }, rot: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 }, visible: true, locked: false });
+      return;
+    }
+    const dims = getObjectDimensions(mesh);
+    const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+    const matColor = mat && 'color' in mat ? '#' + mat.color.getHexString() : '#ffffff';
+    setSelectedName(mesh.name);
+    setNameDraft(mesh.name);
+    setIsTextSelected(Boolean(mesh.userData.isText));
+    setPosition({ x: mesh.position.x, y: mesh.position.y, z: mesh.position.z });
+    setInspector({
+      length: Number(dims.length.toFixed(3)),
+      breadth: Number(dims.breadth.toFixed(3)),
+      height: Number(dims.height.toFixed(3)),
+      opacity: mat?.opacity ?? 1,
+      color: matColor,
+    });
+    setTransformState({
+      loc: { x: mesh.position.x, y: mesh.position.y, z: mesh.position.z },
+      rot: {
+        x: THREE.MathUtils.radToDeg(mesh.rotation.x),
+        y: THREE.MathUtils.radToDeg(mesh.rotation.y),
+        z: THREE.MathUtils.radToDeg(mesh.rotation.z),
+      },
+      scale: { x: mesh.scale.x, y: mesh.scale.y, z: mesh.scale.z },
+      visible: mesh.visible,
+      locked: Boolean(mesh.userData.locked),
+    });
+  }, []);
+
+  const syncGizmoRef = useRef<() => void>(() => {});
+  const syncSelectionVisuals = useCallback(() => {
+    const scene = sceneRef.current;
+    const helpers = selectionHelpersRef.current;
+    const { items, active } = selectionRef.current;
+    const itemSet = new Set(items);
+    if (scene) {
+      helpers.forEach((helper, mesh) => {
+        if (!itemSet.has(mesh) || !objectsRef.current.includes(mesh) && !mesh.userData.mergeOwner) {
+          scene.remove(helper);
+          helper.geometry.dispose();
+          (helper.material as THREE.Material).dispose();
+          helpers.delete(mesh);
+        }
+      });
+      items.forEach((mesh) => {
+        if (!mesh.visible) {
+          const existing = helpers.get(mesh);
+          if (existing) {
+            scene.remove(existing);
+            existing.geometry.dispose();
+            (existing.material as THREE.Material).dispose();
+            helpers.delete(mesh);
+          }
+          return;
+        }
+        const targetColor = mesh === active ? 0xff9a45 : 0x5eb4ff;
+        let helper = helpers.get(mesh);
+        if (!helper) {
+          helper = new THREE.BoxHelper(mesh, targetColor);
+          helper.name = '__selection_helper';
+          const mat = helper.material as THREE.LineBasicMaterial;
+          mat.depthTest = false;
+          mat.transparent = true;
+          mat.opacity = 0.92;
+          helper.renderOrder = 998;
+          scene.add(helper);
+          helpers.set(mesh, helper);
+        } else {
+          (helper.material as THREE.LineBasicMaterial).color.setHex(targetColor);
+          helper.update();
+        }
+      });
+    }
+    syncGizmoRef.current();
+  }, []);
+
+  const applySelection = useCallback((next: SelectionState<THREE.Mesh>, statusMessage?: string) => {
+    selectionRef.current = next;
+    selectedRef.current = next.active;
+    setSelectedIds(next.items.map((m) => m.uuid));
+    syncInspectorFromActive(next.active);
+    syncSelectionVisuals();
+    if (statusMessage) setStatus(statusMessage);
+  }, [syncInspectorFromActive, syncSelectionVisuals]);
   useEffect(() => { toolRef.current = tool; }, [tool]);
   useEffect(() => { shapeRef.current = shape; }, [shape]);
   useEffect(() => { colorRef.current = color; }, [color]);
@@ -226,6 +422,183 @@ export default function App() {
     axes.position.set(-4.5, 0.01, -4.5);
     scene.add(axes);
 
+    // 3D Cursor visual (Blender-inspired ring + crosshair)
+    const cursorGroup = new THREE.Group();
+    cursorGroup.name = '__cursor_3d';
+    const ringGeo = new THREE.TorusGeometry(0.24, 0.018, 8, 32);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xff5a5a, depthTest: false, transparent: true, opacity: 0.9 });
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    ringMesh.rotation.x = Math.PI / 2;
+    ringMesh.renderOrder = 999;
+    cursorGroup.add(ringMesh);
+    const crossGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-0.38, 0, 0), new THREE.Vector3(0.38, 0, 0),
+      new THREE.Vector3(0, -0.38, 0), new THREE.Vector3(0, 0.38, 0),
+      new THREE.Vector3(0, 0, -0.38), new THREE.Vector3(0, 0, 0.38),
+    ]);
+    const crossMat = new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.85 });
+    const crossLines = new THREE.LineSegments(crossGeo, crossMat);
+    crossLines.renderOrder = 999;
+    cursorGroup.add(crossLines);
+    cursorGroup.position.copy(cursor3DRef.current);
+    scene.add(cursorGroup);
+    cursorHelperRef.current = cursorGroup;
+
+    // Hidden pivot proxy driven by TransformControls
+    const pivotProxy = new THREE.Object3D();
+    pivotProxy.name = '__transform_pivot_proxy';
+    scene.add(pivotProxy);
+    pivotProxyRef.current = pivotProxy;
+
+    const transformControls = new TransformControls(camera, renderer.domElement);
+    transformControls.setSize(0.85);
+    const tcHelper = transformControls.getHelper();
+    tcHelper.name = '__transform_gizmo';
+    scene.add(tcHelper);
+    transformControlsRef.current = transformControls;
+
+    let dragEntries: Array<{
+      mesh: THREE.Mesh;
+      before: TransformSnapshot;
+      startPos: THREE.Vector3;
+      startQuat: THREE.Quaternion;
+      startScale: THREE.Vector3;
+    }> = [];
+    let proxyStartPos = new THREE.Vector3();
+    let proxyStartQuat = new THREE.Quaternion();
+    let proxyStartScale = new THREE.Vector3(1, 1, 1);
+
+    const syncGizmo = () => {
+      const currentTool = toolRef.current;
+      const mode = currentTool === 'move' ? 'translate' : currentTool === 'rotate' ? 'rotate' : currentTool === 'scale' ? 'scale' : null;
+      const unlockedSelected = selectionRef.current.items.filter((m) => !m.userData.locked && m.visible);
+      if (!mode || unlockedSelected.length === 0) {
+        transformControls.detach();
+        return;
+      }
+      transformControls.setMode(mode);
+      const lock = axisLockRef.current;
+      transformControls.showX = lock.x;
+      transformControls.showY = lock.y;
+      transformControls.showZ = lock.z;
+      const pivotPos = computePivotPosition(unlockedSelected, pivotModeRef.current, cursor3DRef.current, selectionRef.current.active);
+      pivotProxy.position.copy(pivotPos);
+      if (unlockedSelected.length === 1 && pivotModeRef.current !== 'cursor') {
+        pivotProxy.quaternion.copy(unlockedSelected[0].quaternion);
+      } else {
+        pivotProxy.quaternion.identity();
+      }
+      pivotProxy.scale.set(1, 1, 1);
+      pivotProxy.updateMatrixWorld(true);
+      if (transformControls.object !== pivotProxy) {
+        transformControls.attach(pivotProxy);
+      }
+    };
+    syncGizmoRef.current = syncGizmo;
+
+    transformControls.addEventListener('dragging-changed', (event) => {
+      const isDragging = Boolean((event as { value: unknown }).value);
+      gizmoDraggingRef.current = isDragging;
+      controls.enabled = !isDragging;
+      if (isDragging) {
+        const unlocked = selectionRef.current.items.filter((m) => !m.userData.locked && m.visible);
+        dragEntries = unlocked.map((mesh) => ({
+          mesh,
+          before: captureTransform(mesh),
+          startPos: mesh.position.clone(),
+          startQuat: mesh.quaternion.clone(),
+          startScale: mesh.scale.clone(),
+        }));
+        proxyStartPos.copy(pivotProxy.position);
+        proxyStartQuat.copy(pivotProxy.quaternion);
+        proxyStartScale.copy(pivotProxy.scale);
+      } else {
+        const changed = dragEntries
+          .map((entry) => ({
+            object: entry.mesh,
+            before: entry.before,
+            after: captureTransform(entry.mesh),
+          }))
+          .filter((item) => !transformsEqual(item.before, item.after));
+        if (changed.length > 0) {
+          const label =
+            transformControls.getMode() === 'translate'
+              ? 'Move'
+              : transformControls.getMode() === 'rotate'
+                ? 'Rotate'
+                : 'Scale';
+          historyRef.current.push(
+            new TransformCommand(
+              changed.length > 1 ? `${label} ${changed.length} objects` : `${label} ${changed[0].object.name}`,
+              changed,
+              () => {
+                syncInspectorFromActive(selectionRef.current.active);
+                syncSelectionVisuals();
+              },
+            ),
+          );
+          setStatus(`${label} applied to ${changed.length} object${changed.length === 1 ? '' : 's'}`);
+        }
+        dragEntries = [];
+        syncGizmo();
+        syncInspectorFromActive(selectionRef.current.active);
+      }
+    });
+
+    transformControls.addEventListener('objectChange', () => {
+      if (!gizmoDraggingRef.current || dragEntries.length === 0) return;
+      const mode = transformControls.getMode();
+      const snap = snapSettingsRef.current;
+      const lock = axisLockRef.current;
+      const pMode = pivotModeRef.current;
+
+      if (mode === 'translate') {
+        const rawDelta = pivotProxy.position.clone().sub(proxyStartPos);
+        if (!lock.x) rawDelta.x = 0;
+        if (!lock.y) rawDelta.y = 0;
+        if (!lock.z) rawDelta.z = 0;
+
+        dragEntries.forEach((entry) => {
+          const nextPos = entry.startPos.clone().add(rawDelta);
+          const snapped = snapPosition(nextPos, snap, lock, entry.startPos);
+          entry.mesh.position.copy(snapped);
+          entry.mesh.updateMatrixWorld(true);
+        });
+      } else if (mode === 'rotate') {
+        let deltaQuat = pivotProxy.quaternion.clone().multiply(proxyStartQuat.clone().invert()).normalize();
+        if (snap.enabled && snap.angleSnap) {
+          const e = new THREE.Euler().setFromQuaternion(deltaQuat, 'XYZ');
+          const snappedE = snapRotationRad(e, snap, lock, new THREE.Euler(0, 0, 0));
+          deltaQuat.setFromEuler(snappedE);
+        }
+        dragEntries.forEach((entry) => {
+          applyPivotRotation(entry.mesh, entry.startPos, entry.startQuat, deltaQuat, proxyStartPos, pMode);
+        });
+      } else if (mode === 'scale') {
+        const ratio = new THREE.Vector3(
+          lock.x ? pivotProxy.scale.x / Math.max(Math.abs(proxyStartScale.x), 0.0001) : 1,
+          lock.y ? pivotProxy.scale.y / Math.max(Math.abs(proxyStartScale.y), 0.0001) : 1,
+          lock.z ? pivotProxy.scale.z / Math.max(Math.abs(proxyStartScale.z), 0.0001) : 1,
+        );
+        if (uniformScaleRef.current) {
+          const dx = Math.abs(ratio.x - 1);
+          const dy = Math.abs(ratio.y - 1);
+          const dz = Math.abs(ratio.z - 1);
+          const dominant = dx >= dy && dx >= dz ? ratio.x : dy >= dz ? ratio.y : ratio.z;
+          ratio.set(lock.x ? dominant : 1, lock.y ? dominant : 1, lock.z ? dominant : 1);
+        }
+        dragEntries.forEach((entry) => {
+          applyPivotScale(entry.mesh, entry.startPos, entry.startScale, ratio, proxyStartPos, pMode);
+          if (snap.enabled && snap.incrementSnap) {
+            entry.mesh.scale.copy(snapScale(entry.mesh.scale, snap, lock, entry.startScale));
+            entry.mesh.updateMatrixWorld(true);
+          }
+        });
+      }
+      selectionHelpersRef.current.forEach((helper) => helper.update());
+      syncInspectorFromActive(selectionRef.current.active);
+    });
+
     const resize = () => {
       const w = Math.max(host.clientWidth, 1);
       const h = Math.max(host.clientHeight, 1);
@@ -243,6 +616,7 @@ export default function App() {
       if (!active || document.hidden) return;
       frame = requestAnimationFrame(render);
       controls.update();
+      selectionHelpersRef.current.forEach((helper) => helper.update());
       const inspectorElement = inspectorElementRef.current;
       const selected = selectedRef.current;
       if (inspectorElement && selected) {
@@ -250,8 +624,8 @@ export default function App() {
         const anchor = new THREE.Box3().setFromObject(selected).getCenter(new THREE.Vector3()).project(camera);
         const width = host.clientWidth;
         const height = host.clientHeight;
-        inspectorElement.style.left = `${Math.max(170, Math.min(width - 170, (anchor.x * 0.5 + 0.5) * width))}px`;
-        inspectorElement.style.top = `${Math.max(120, Math.min(height - 20, (-anchor.y * 0.5 + 0.5) * height - 16))}px`;
+        inspectorElement.style.left = `${Math.max(175, Math.min(width - 175, (anchor.x * 0.5 + 0.5) * width))}px`;
+        inspectorElement.style.top = `${Math.max(120, Math.min(height - 20, (-anchor.y * 0.5 + 0.5) * height - 18))}px`;
         inspectorElement.style.visibility = anchor.z >= -1 && anchor.z <= 1 ? 'visible' : 'hidden';
       }
       renderer.render(scene, camera);
@@ -377,36 +751,110 @@ export default function App() {
     let lastUv: THREE.Vector2 | undefined;
     let paintingMesh: THREE.Mesh | null = null;
     let vectorPointDrag:{mesh:THREE.Mesh;handle:THREE.Mesh;indices:number[];base:THREE.Vector3[];localPosition:THREE.Vector3;startWorld:THREE.Vector3;plane:THREE.Plane}|null=null;
+    let boxDragStart: { x: number; y: number; additive: boolean } | null = null;
+    let boxDragCurrent: { x: number; y: number } | null = null;
+    let circleDragging = false;
+    let circleRemoveMode = false;
+    let circleAccumulated = new Set<THREE.Mesh>();
+
     const onPointerDown = (event: PointerEvent) => {
+      // Shift + Right-Click places the 3D Cursor
+      if (event.button === 2 && event.shiftKey) {
+        const ray = raycast(event);
+        const hits = ray.intersectObjects(objectsRef.current.filter((m) => m.visible), false);
+        const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+        const targetPoint = new THREE.Vector3();
+        if (hits[0]) {
+          targetPoint.copy(hits[0].point);
+        } else if (ray.ray.intersectPlane(plane, targetPoint)) {
+          // Ground plane hit
+        } else {
+          return;
+        }
+        cursor3DRef.current.copy(targetPoint);
+        cursorGroup.position.copy(targetPoint);
+        syncGizmo();
+        setStatus(`3D Cursor moved to (${targetPoint.x.toFixed(2)}, ${targetPoint.y.toFixed(2)}, ${targetPoint.z.toFixed(2)})`);
+        event.preventDefault();
+        return;
+      }
+
       if (event.button !== 0) return;
+      // Do not interfere when interacting with the TransformControls gizmo
+      if (gizmoDraggingRef.current || transformControls.axis !== null) return;
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      const localX = event.clientX - rect.left;
+      const localY = event.clientY - rect.top;
+
+      if (toolRef.current === 'boxSelect') {
+        boxDragStart = { x: localX, y: localY, additive: event.shiftKey };
+        boxDragCurrent = { x: localX, y: localY };
+        setBoxSelectRect({ x1: localX, y1: localY, x2: localX, y2: localY });
+        controls.enabled = false;
+        try { renderer.domElement.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+        event.preventDefault();
+        return;
+      }
+
+      if (toolRef.current === 'circleSelect') {
+        circleDragging = true;
+        circleRemoveMode = event.shiftKey;
+        circleAccumulated = new Set(selectionRef.current.items);
+        setCircleReticle({ x: localX, y: localY });
+        const hitList = selectInCircle(objectsRef.current, camera, rect.width, rect.height, localX, localY, circleRadiusRef.current);
+        hitList.forEach((m) => { if (circleRemoveMode) circleAccumulated.delete(m); else circleAccumulated.add(m); });
+        const nextItems = Array.from(circleAccumulated);
+        applySelection({ items: nextItems, active: nextItems[nextItems.length - 1] ?? null });
+        controls.enabled = false;
+        try { renderer.domElement.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+        event.preventDefault();
+        return;
+      }
+
       const ray = raycast(event);
       const pointHandles=vectorHandlesRef.current;
       if(meshVectorModeRef.current&&pointHandles){const pointHit=ray.intersectObjects(pointHandles.children,false)[0];if(pointHit?.object instanceof THREE.Mesh){const handle=pointHit.object;const mesh=selectedRef.current;if(mesh){const indices=handle.userData.vertexIndices as number[];const position=mesh.geometry.getAttribute('position');const localPosition=(handle.userData.localPosition as THREE.Vector3).clone();vectorPointDrag={mesh,handle,indices,base:indices.map(index=>new THREE.Vector3(position.getX(index),position.getY(index),position.getZ(index))),localPosition,startWorld:handle.position.clone(),plane:new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()),handle.position)};controls.enabled=false;try{renderer.domElement.setPointerCapture(event.pointerId);}catch{/* Pointer capture may be unavailable. */}event.preventDefault();return;}}}
-      const hits = ray.intersectObjects(objectsRef.current, false);
+      const hits = ray.intersectObjects(objectsRef.current.filter((m) => m.visible), false);
       const hit = hits[0];
       if (toolRef.current === 'polygon') {
         const plane=new THREE.Plane(new THREE.Vector3(0,1,0),0);const point=new THREE.Vector3();
         if(ray.ray.intersectPlane(plane,point)){polygonPointsRef.current.push(new THREE.Vector2(point.x,point.z));setPolygonPointCount(polygonPointsRef.current.length);setStatus(`Polygon point ${polygonPointsRef.current.length} added. Add at least 3 points, then Finish Polygon.`);}
         return;
       }
-      if (toolRef.current === 'text') { const point = new THREE.Vector3(); const plane = new THREE.Plane(new THREE.Vector3(0,1,0),0); if(ray.ray.intersectPlane(plane,point)){ const style=textStyleRef.current; const value=textValueRef.current || 'Text'; const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=256;const ctx=canvas.getContext('2d');if(ctx){ctx.clearRect(0,0,1024,256);ctx.globalAlpha=style.opacity;ctx.fillStyle=style.color;ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=`${style.italic?'italic ':''}${style.bold?'700 ':'400 '}${style.fontSize}px ${style.fontFamily}`;ctx.fillText(value,512,128,960);if(style.underline)ctx.fillRect(80,190,864,5);}const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;const material=new THREE.MeshBasicMaterial({map:texture,transparent:true,side:THREE.DoubleSide,depthWrite:false});const width=Math.max(0.8,Math.min(4,value.length*0.16));const label=new THREE.Mesh(new THREE.PlaneGeometry(width,width*0.25),material);label.position.set(point.x,1.15,point.z);label.name='Text '+(objectsRef.current.filter(o=>o.userData.isText).length+1);label.userData.isText=true;label.userData.textCanvas=canvas;label.userData.textTexture=texture;label.userData.textValue=value;scene.add(label);objectsRef.current.push(label);selectedRef.current=label;setSelectedName(label.name);setIsTextSelected(true);setPosition({x:label.position.x,y:label.position.y,z:label.position.z});setObjectCount(objectsRef.current.length);setStatus('Created text object');}return; }
+      if (toolRef.current === 'text') {
+        const point = new THREE.Vector3(); const plane = new THREE.Plane(new THREE.Vector3(0,1,0),0);
+        if(ray.ray.intersectPlane(plane,point)){
+          const style=textStyleRef.current; const value=textValueRef.current || 'Text';
+          const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=256;
+          const ctx=canvas.getContext('2d');
+          if(ctx){ctx.clearRect(0,0,1024,256);ctx.globalAlpha=style.opacity;ctx.fillStyle=style.color;ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=`${style.italic?'italic ':''}${style.bold?'700 ':'400 '}${style.fontSize}px ${style.fontFamily}`;ctx.fillText(value,512,128,960);if(style.underline)ctx.fillRect(80,190,864,5);}
+          const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;
+          const material=new THREE.MeshBasicMaterial({map:texture,transparent:true,side:THREE.DoubleSide,depthWrite:false});
+          const width=Math.max(0.8,Math.min(4,value.length*0.16));
+          const label=new THREE.Mesh(new THREE.PlaneGeometry(width,width*0.25),material);
+          label.position.set(point.x,1.15,point.z);
+          label.name='Text '+(objectsRef.current.filter(o=>o.userData.isText).length+1);
+          label.userData.isText=true;label.userData.textCanvas=canvas;label.userData.textTexture=texture;label.userData.textValue=value;
+          scene.add(label);objectsRef.current.push(label);
+          historyRef.current.push(new CreateObjectsCommand('Create ' + label.name, [label], (ms) => { ms.forEach((m) => { scene.add(m); if (!objectsRef.current.includes(m)) objectsRef.current.push(m); }); setObjectCount(objectsRef.current.length); bumpScene(); applySelection(selectSingle(ms[ms.length - 1] ?? null)); }, (ms) => { ms.forEach((m) => scene.remove(m)); objectsRef.current = objectsRef.current.filter((m) => !ms.includes(m)); setObjectCount(objectsRef.current.length); bumpScene(); applySelection(deselectAll()); }, true));
+          setObjectCount(objectsRef.current.length);
+          applySelection(selectSingle(label), 'Created text object');
+        }
+        return;
+      }
       if (toolRef.current === 'add') {
         const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
         const point = new THREE.Vector3();
         if (ray.ray.intersectPlane(plane, point)) {
           const mesh = makeShape(shapeRef.current);
-          mesh.position.set(point.x, 0.7, point.z);
+          const placed = snapPosition(new THREE.Vector3(point.x, 0.7, point.z), snapSettingsRef.current);
+          mesh.position.copy(placed);
           scene.add(mesh);
           objectsRef.current.push(mesh);
-          selectedRef.current = mesh;
-          setPosition({ x: mesh.position.x, y: mesh.position.y, z: mesh.position.z });
-          setIsTextSelected(false);
-          setSelectedName(mesh.name);
-          const bounds = new THREE.Box3().setFromObject(mesh); const size = bounds.getSize(new THREE.Vector3());
-          const mat = mesh.material as THREE.MeshStandardMaterial;
-          setInspector({ length: Number(size.x.toFixed(3)), breadth: Number(size.z.toFixed(3)), height: Number(size.y.toFixed(3)), opacity: mat.opacity, color: '#' + mat.color.getHexString() });
+          historyRef.current.push(new CreateObjectsCommand('Create ' + mesh.name, [mesh], (ms) => { ms.forEach((m) => { scene.add(m); if (!objectsRef.current.includes(m)) objectsRef.current.push(m); }); setObjectCount(objectsRef.current.length); bumpScene(); applySelection(selectSingle(ms[ms.length - 1] ?? null)); }, (ms) => { ms.forEach((m) => scene.remove(m)); objectsRef.current = objectsRef.current.filter((m) => !ms.includes(m)); setObjectCount(objectsRef.current.length); bumpScene(); applySelection(deselectAll()); }, true));
           setObjectCount(objectsRef.current.length);
-          setStatus('Created ' + mesh.name);
+          applySelection(selectSingle(mesh), 'Created ' + mesh.name);
         }
         return;
       }
@@ -545,23 +993,39 @@ export default function App() {
       }
       if (hit?.object instanceof THREE.Mesh) {
         const mesh = hit.object;
-        setIsTextSelected(Boolean(mesh.userData.isText));setPosition({x:mesh.position.x,y:mesh.position.y,z:mesh.position.z});
         if(mergeQueueRef.current.length&&!mesh.userData.isText&&!mergeQueueRef.current.includes(mesh)){pendingMergeRef.current=mesh;setMergePrompt({first:mergeQueueRef.current.map(m=>m.name).join(', '),second:mesh.name});}
-        selectedRef.current = mesh;
-        setSelectedName(mesh.name);
-        const bounds = new THREE.Box3().setFromObject(mesh);
-        const size = bounds.getSize(new THREE.Vector3());
-        const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
-        setInspector({ length: Number(size.x.toFixed(3)), breadth: Number(size.z.toFixed(3)), height: Number(size.y.toFixed(3)), opacity: mat.opacity, color: '#' + mat.color.getHexString() });
-        setStatus('Selected ' + mesh.name);
-      } else {
-        selectedRef.current = null;
-        setIsTextSelected(false);
-        setSelectedName('Nothing selected');
-        setStatus('Selection cleared');
+        if (event.shiftKey) {
+          const next = toggleSelection(selectionRef.current, mesh);
+          applySelection(next, `${next.items.length} object${next.items.length === 1 ? '' : 's'} selected`);
+        } else {
+          applySelection(selectSingle(mesh), 'Selected ' + mesh.name);
+        }
+      } else if (!event.shiftKey) {
+        applySelection(deselectAll(), 'Selection cleared');
       }
     };
     const onPointerMove = (event: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      const localX = event.clientX - rect.left;
+      const localY = event.clientY - rect.top;
+
+      if (toolRef.current === 'circleSelect') {
+        setCircleReticle({ x: localX, y: localY });
+        if (circleDragging) {
+          const hitList = selectInCircle(objectsRef.current, camera, rect.width, rect.height, localX, localY, circleRadiusRef.current);
+          hitList.forEach((m) => { if (circleRemoveMode) circleAccumulated.delete(m); else circleAccumulated.add(m); });
+          const nextItems = Array.from(circleAccumulated);
+          applySelection({ items: nextItems, active: nextItems[nextItems.length - 1] ?? null });
+        }
+        return;
+      }
+
+      if (boxDragStart) {
+        boxDragCurrent = { x: localX, y: localY };
+        setBoxSelectRect({ x1: boxDragStart.x, y1: boxDragStart.y, x2: localX, y2: localY });
+        return;
+      }
+
       const activeVectorDrag=vectorPointDrag;
       if (activeVectorDrag) {
         const ray=raycast(event);const hitPoint=new THREE.Vector3();
@@ -584,7 +1048,39 @@ export default function App() {
         lastUv = hit.uv.clone();
       }
     };
+    const onPointerLeave = () => {
+      if (toolRef.current === 'circleSelect' && !circleDragging) {
+        setCircleReticle(null);
+      }
+    };
     const endPaint = () => {
+      if (boxDragStart && boxDragCurrent) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        const hits = selectInBox(objectsRef.current, camera, rect.width, rect.height, {
+          x1: boxDragStart.x,
+          y1: boxDragStart.y,
+          x2: boxDragCurrent.x,
+          y2: boxDragCurrent.y,
+        });
+        const nextItems = boxDragStart.additive
+          ? Array.from(new Set([...selectionRef.current.items, ...hits]))
+          : hits;
+        boxDragStart = null;
+        boxDragCurrent = null;
+        setBoxSelectRect(null);
+        controls.enabled = true;
+        applySelection(
+          { items: nextItems, active: nextItems[nextItems.length - 1] ?? null },
+          `Box selected ${hits.length} object${hits.length === 1 ? '' : 's'}`,
+        );
+        return;
+      }
+      if (circleDragging) {
+        circleDragging = false;
+        controls.enabled = true;
+        setStatus(`Circle selected (${selectionRef.current.items.length} total)`);
+        return;
+      }
       if(vectorPointDrag){vectorPointDrag=null;controls.enabled=true;setMeshGeometryRevision(value=>value+1);setStatus('Mesh vector point moved. Connected vertices updated.');return;}
       if (!drawingRef.current) return;
       drawingRef.current = false;
@@ -594,6 +1090,7 @@ export default function App() {
     };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
     window.addEventListener('pointerup', endPaint);
     window.addEventListener('pointercancel', endPaint);
 
@@ -604,8 +1101,26 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
       window.removeEventListener('pointerup', endPaint);
       window.removeEventListener('pointercancel', endPaint);
+      transformControls.detach();
+      transformControls.dispose();
+      transformControlsRef.current = null;
+      pivotProxyRef.current = null;
+      selectionHelpersRef.current.forEach((helper) => {
+        scene.remove(helper);
+        helper.geometry.dispose();
+        (helper.material as THREE.Material).dispose();
+      });
+      selectionHelpersRef.current.clear();
+      ringGeo.dispose();
+      ringMat.dispose();
+      crossGeo.dispose();
+      crossMat.dispose();
+      cursorHelperRef.current = null;
+      clipboardRef.current.forEach(disposeClipboardItem);
+      clipboardRef.current = [];
       controls.dispose();
       objectsRef.current.forEach((mesh) => {
         mesh.geometry.dispose();
@@ -629,12 +1144,32 @@ export default function App() {
       cameraRef.current = null;
       rendererRef.current = null;
     };
-  }, []);
+  }, [applySelection, bumpScene, syncInspectorFromActive, syncSelectionVisuals]);
+
+  useEffect(() => {
+    syncGizmoRef.current();
+  }, [tool, pivotMode, axisLock, meshEditActive]);
 
   const chooseTool = (next: ToolMode) => {
     setTool(next);
-    if(next!=='polygon'){polygonPointsRef.current=[];setPolygonPointCount(0);}
-    setStatus(next === 'add' ? 'Choose a point on the stage to place the selected shape' : next === 'brush' ? 'Paint directly on an object surface' : next==='polygon'?'Click the stage to add polygon corners. Finish with the button.':'Select an object or apply the active color');
+    toolRef.current = next;
+    if (next !== 'polygon') { polygonPointsRef.current = []; setPolygonPointCount(0); }
+    if (next !== 'boxSelect') setBoxSelectRect(null);
+    if (next !== 'circleSelect') setCircleReticle(null);
+    syncGizmoRef.current();
+    const hints: Record<ToolMode, string> = {
+      select: 'Select an object (Shift+Click for multi-select)',
+      move: 'Drag gizmo arrows to Move (X/Y/Z axis locks & Snapping supported)',
+      rotate: 'Drag gizmo rings to Rotate around active pivot',
+      scale: 'Drag gizmo handles to Scale (Uniform toggle available)',
+      boxSelect: 'Drag a box in the viewport to select objects (Shift to add)',
+      circleSelect: 'Drag circle brush over objects (Shift+Drag to deselect)',
+      add: 'Choose a point on the stage to place the selected shape',
+      brush: 'Paint directly on an object surface',
+      text: 'Click the stage to place text',
+      polygon: 'Click the stage to add polygon corners. Finish with the button.',
+    };
+    setStatus(hints[next]);
   };
 
   const createCustomShape = () => {
@@ -714,11 +1249,7 @@ export default function App() {
     mesh.position.set(0,size.y/2,0);
     scene.add(mesh);
     objectsRef.current.push(mesh);
-    selectedRef.current=mesh;
-    setSelectedName(mesh.name);
-    setIsTextSelected(false);
-    setPosition({x:mesh.position.x,y:mesh.position.y,z:mesh.position.z});
-    setInspector({length:Number(size.x.toFixed(3)),breadth:Number(size.z.toFixed(3)),height:Number(size.y.toFixed(3)),opacity:1,color:customColor});
+    historyRef.current.push(new CreateObjectsCommand('Create ' + mesh.name, [mesh], addMeshesToScene, removeMeshesFromScene, true));
     setObjectCount(objectsRef.current.length);
     const faceCount=customShapeType==='bipyramid'?sides*2:
       customShapeType==='dome'?sides*Math.max(2,Math.ceil(sides/2)):
@@ -726,7 +1257,7 @@ export default function App() {
       customShapeType==='hollowPrism'?sides*4:
       sides+2;
     const triangleCount=geometry.index?geometry.index.count/3:geometry.getAttribute('position').count/3;
-    setStatus(`Created ${mesh.name} · ${faceCount} surfaces · ${Math.round(triangleCount)} triangles`);
+    applySelection(selectSingle(mesh), `Created ${mesh.name} · ${faceCount} surfaces · ${Math.round(triangleCount)} triangles`);
   };
 
   const finishPolygon = () => {
@@ -734,7 +1265,11 @@ export default function App() {
     if(!scene||points.length<3){setStatus('A 3D polygon needs at least three points.');return;}
     const shape2d=new THREE.Shape();shape2d.moveTo(points[0].x,-points[0].y);points.slice(1).forEach(point=>shape2d.lineTo(point.x,-point.y));shape2d.closePath();
     const geometry=new THREE.ExtrudeGeometry(shape2d,{depth:0.72,bevelEnabled:false,curveSegments:1});geometry.rotateX(-Math.PI/2);geometry.computeVertexNormals();geometry.computeBoundingBox();geometry.computeBoundingSphere();
-    const material=new THREE.MeshStandardMaterial({color:colorRef.current,roughness:.48,metalness:.08});const mesh=new THREE.Mesh(geometry,material);mesh.name='Custom Polygon '+(objectsRef.current.length+1);mesh.position.y=.04;mesh.castShadow=true;mesh.receiveShadow=true;scene.add(mesh);objectsRef.current.push(mesh);selectedRef.current=mesh;setSelectedName(mesh.name);setIsTextSelected(false);const size=geometry.boundingBox?.getSize(new THREE.Vector3())||new THREE.Vector3(1,.72,1);setInspector({length:Number(size.x.toFixed(3)),breadth:Number(size.z.toFixed(3)),height:Number(size.y.toFixed(3)),opacity:1,color:colorRef.current});setObjectCount(objectsRef.current.length);polygonPointsRef.current=[];setPolygonPointCount(0);setTool('select');setStatus('Created custom extruded polygon.');
+    const material=new THREE.MeshStandardMaterial({color:colorRef.current,roughness:.48,metalness:.08});const mesh=new THREE.Mesh(geometry,material);mesh.name='Custom Polygon '+(objectsRef.current.length+1);mesh.position.y=.04;mesh.castShadow=true;mesh.receiveShadow=true;
+    scene.add(mesh);objectsRef.current.push(mesh);
+    historyRef.current.push(new CreateObjectsCommand('Create ' + mesh.name, [mesh], addMeshesToScene, removeMeshesFromScene, true));
+    setObjectCount(objectsRef.current.length);polygonPointsRef.current=[];setPolygonPointCount(0);setTool('select');
+    applySelection(selectSingle(mesh), 'Created custom extruded polygon.');
   };
 
   const mergeObjects = (targets?: THREE.Mesh[]) => {
@@ -886,35 +1421,79 @@ export default function App() {
     mesh.geometry.computeBoundingBox();
     const bounds = mesh.geometry.boundingBox;
     if (!bounds) return;
+    const before = captureTransform(mesh);
     const size = bounds.getSize(new THREE.Vector3());
-    const current = axis === 'x' ? size.x * mesh.scale.x : axis === 'y' ? size.y * mesh.scale.y : size.z * mesh.scale.z;
+    const current = axis === 'x' ? size.x * Math.abs(mesh.scale.x) : axis === 'y' ? size.y * Math.abs(mesh.scale.y) : size.z * Math.abs(mesh.scale.z);
     const factor = value / Math.max(current, 0.0001);
-    if (axis === 'x') mesh.scale.x *= factor;
-    if (axis === 'y') mesh.scale.y *= factor;
-    if (axis === 'z') mesh.scale.z *= factor;
+    if (uniformScaleRef.current) {
+      mesh.scale.multiplyScalar(factor);
+    } else {
+      if (axis === 'x') mesh.scale.x *= factor;
+      if (axis === 'y') mesh.scale.y *= factor;
+      if (axis === 'z') mesh.scale.z *= factor;
+    }
     mesh.updateMatrixWorld(true);
-    const next = { ...inspector, length: axis === 'x' ? value : inspector.length, breadth: axis === 'z' ? value : inspector.breadth, height: axis === 'y' ? value : inspector.height };
-    setInspector(next);
+    const after = captureTransform(mesh);
+    if (!transformsEqual(before, after)) {
+      historyRef.current.push(
+        new TransformCommand(`Resize ${mesh.name}`, [{ object: mesh, before, after }], () => {
+          syncInspectorFromActive(selectionRef.current.active);
+          syncSelectionVisuals();
+        }),
+      );
+    }
+    syncInspectorFromActive(mesh);
+    syncSelectionVisuals();
   };
 
   const updateSelectedMaterial = (patch: Partial<typeof inspector>) => {
-    const mesh = selectedRef.current;
-    if (!mesh || mesh.userData.locked) return;
-    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const targets = selectionRef.current.items.filter((m) => !m.userData.locked);
+    if (targets.length === 0) return;
+    const activeMesh = selectionRef.current.active ?? targets[0];
+    const activeMat = (Array.isArray(activeMesh.material) ? activeMesh.material[0] : activeMesh.material) as THREE.MeshStandardMaterial;
+
     if (patch.color) {
-      materials.forEach(material => {
-        if ('color' in material) (material as THREE.Material & { color: THREE.Color }).color.set(patch.color!);
+      const prevColors = targets.map((m) => {
+        const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.Material & { color?: THREE.Color };
+        return mat.color ? '#' + mat.color.getHexString() : '#ffffff';
       });
-      setInspector(current => ({ ...current, color: patch.color! }));
+      const nextColor = patch.color;
+      const applyColors = (vals: string[]) => {
+        targets.forEach((m, i) => {
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          mats.forEach((mat) => {
+            if ('color' in mat) (mat as THREE.Material & { color: THREE.Color }).color.set(vals[i]);
+          });
+        });
+        syncInspectorFromActive(selectionRef.current.active);
+      };
+      applyColors(targets.map(() => nextColor));
+      historyRef.current.push(new PropertyCommand(`Color ${activeMesh.name}`, prevColors, targets.map(() => nextColor), applyColors));
     }
     if (patch.opacity !== undefined) {
-      materials.forEach(material => {
-        material.opacity = patch.opacity!;
-        material.transparent = patch.opacity! < 1;
-        material.depthWrite = patch.opacity! >= 1;
-        material.needsUpdate = true;
+      const prevOpacities = targets.map((m) => {
+        const mat = (Array.isArray(m.material) ? m.material[0] : m.material);
+        return mat.opacity;
       });
-      setInspector(current => ({ ...current, opacity: patch.opacity! }));
+      const nextOpacity = patch.opacity;
+      const applyOpacities = (vals: number[]) => {
+        targets.forEach((m, i) => {
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          mats.forEach((mat) => {
+            mat.opacity = vals[i];
+            mat.transparent = vals[i] < 1;
+            mat.depthWrite = vals[i] >= 1;
+            mat.needsUpdate = true;
+          });
+        });
+        syncInspectorFromActive(selectionRef.current.active);
+      };
+      if (Math.abs((activeMat?.opacity ?? 1) - nextOpacity) > 1e-4) {
+        applyOpacities(targets.map(() => nextOpacity));
+        historyRef.current.push(new PropertyCommand(`Opacity ${activeMesh.name}`, prevOpacities, targets.map(() => nextOpacity), applyOpacities));
+      } else {
+        applyOpacities(targets.map(() => nextOpacity));
+      }
     }
   };
 
@@ -993,101 +1572,371 @@ export default function App() {
     setStatus(view.toUpperCase() + ' camera view');
   };
 
-  const duplicateSelected = () => {
-    const source = selectedRef.current;
+  const addMeshesToScene = useCallback((meshes: THREE.Mesh[]) => {
     const scene = sceneRef.current;
-    if (!source || !scene) return;
-    if (source.userData.mergeOwner) {
-      setStatus('Select the Boolean Union object itself before duplicating.');
-      return;
-    }
-    const duplicateMaterial = Array.isArray(source.material)
-      ? source.material.map(material => material.clone())
-      : source.material.clone();
-    const duplicate = new THREE.Mesh(source.geometry.clone(), duplicateMaterial);
-    duplicate.position.copy(source.position);
-    duplicate.quaternion.copy(source.quaternion);
-    duplicate.scale.copy(source.scale);
-    duplicate.rotation.order = source.rotation.order;
-    duplicate.position.x += Math.max(0.75, source.geometry.boundingBox?.getSize(new THREE.Vector3()).x ?? 1);
-    duplicate.name = source.name + ' copy';
-    duplicate.userData = { ...source.userData };
-    delete duplicate.userData.sourceParts;
-    delete duplicate.userData.mergeOwner;
-    duplicate.userData.isMergedMesh = false;
-    duplicate.userData.locked = false;
-    const sourceCanvas = (source.userData.textCanvas ?? source.userData.paintCanvas) as HTMLCanvasElement | undefined;
-    if (sourceCanvas) {
-      const canvas = document.createElement('canvas');
-      canvas.width = sourceCanvas.width;
-      canvas.height = sourceCanvas.height;
-      canvas.getContext('2d')?.drawImage(sourceCanvas, 0, 0);
-      const texture = new THREE.CanvasTexture(canvas);
-      texture.colorSpace = THREE.SRGBColorSpace;
-      const materials = Array.isArray(duplicate.material) ? duplicate.material : [duplicate.material];
-      materials.forEach(material => {
-        if ('map' in material) {
-          (material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial).map = texture;
-          material.needsUpdate = true;
-        }
-      });
-      if (source.userData.isText) {
-        duplicate.userData.textCanvas = canvas;
-        duplicate.userData.textTexture = texture;
-      } else {
-        duplicate.userData.paintCanvas = canvas;
-        duplicate.userData.paintTexture = texture;
-      }
-    }
-    scene.add(duplicate);
-    objectsRef.current.push(duplicate);
-    selectedRef.current = duplicate;
-    setSelectedName(duplicate.name);
-    setIsTextSelected(Boolean(duplicate.userData.isText));
+    if (!scene) return;
+    meshes.forEach((m) => {
+      scene.add(m);
+      if (!objectsRef.current.includes(m)) objectsRef.current.push(m);
+    });
     setObjectCount(objectsRef.current.length);
-    setStatus('Duplicated ' + source.name);
-  };
+    bumpScene();
+    applySelection({ items: [...meshes], active: meshes[meshes.length - 1] ?? null });
+  }, [applySelection, bumpScene]);
 
-  const toggleSelectedLock = () => {
-    const mesh = selectedRef.current;
-    if (!mesh) return;
-    mesh.userData.locked = !mesh.userData.locked;
-    setSelectedName(mesh.name);
-    setStatus(mesh.userData.locked ? mesh.name + ' locked' : mesh.name + ' unlocked');
-  };
-
-  const deleteSelected = () => {
-    const mesh = selectedRef.current;
+  const removeMeshesFromScene = useCallback((meshes: THREE.Mesh[]) => {
     const scene = sceneRef.current;
-    if (!mesh || !scene) return;
-    if (mesh.userData.locked) { setStatus('Unlock this object before deleting it.'); return; }
-    if (mesh.userData.mergeOwner) { setStatus('Select the Boolean Union result to remove this object.'); return; }
-    scene.remove(mesh);
-    mesh.traverse(item => {
-      if (item instanceof THREE.Mesh || item instanceof THREE.LineSegments) {
-        item.geometry.dispose();
-        const materials = Array.isArray(item.material) ? item.material : [item.material];
-        materials.forEach(material => material.dispose());
-      }
-    });
-    const parts = mesh.userData.sourceParts as THREE.Mesh[] | undefined;
-    parts?.forEach(part => {
-      part.geometry.dispose();
-      (Array.isArray(part.material) ? part.material : [part.material]).forEach(material => material.dispose());
-    });
-    objectsRef.current = objectsRef.current.filter(item => item !== mesh);
-    selectedRef.current = null;
-    setSelectedName('Nothing selected');
-    setIsTextSelected(false);
+    if (!scene) return;
+    const removeSet = new Set(meshes);
+    meshes.forEach((m) => scene.remove(m));
+    objectsRef.current = objectsRef.current.filter((m) => !removeSet.has(m));
+    const remaining = selectionRef.current.items.filter((m) => !removeSet.has(m));
     setObjectCount(objectsRef.current.length);
-    setInspector({ length: 1, breadth: 1, height: 1, opacity: 1, color: '#ffffff' });
-    setStatus('Object deleted');
-    if (!objectsRef.current.some(item => item.userData.isMergedMesh)) {
+    bumpScene();
+    applySelection({ items: remaining, active: remaining[remaining.length - 1] ?? null });
+    if (!objectsRef.current.some((item) => item.userData.isMergedMesh)) {
       setMeshTabAvailable(false);
       setShowMeshTab(false);
       setMeshParts([]);
     }
+  }, [applySelection, bumpScene]);
+
+  const duplicateSelected = () => {
+    const scene = sceneRef.current;
+    const sources = selectionRef.current.items.filter((m) => !m.userData.mergeOwner);
+    if (!scene || sources.length === 0) {
+      if (selectedRef.current?.userData.mergeOwner) setStatus('Select the Boolean Union object itself before duplicating.');
+      return;
+    }
+    const created = sources.map((source) => {
+      const dims = getObjectDimensions(source);
+      const offset = new THREE.Vector3(Math.max(0.75, dims.length), 0, 0);
+      return cloneMeshDeep(source, { offset, wireframe: wireframeRef.current });
+    });
+    const cmd = new CreateObjectsCommand(
+      created.length > 1 ? `Duplicate ${created.length} objects` : `Duplicate ${sources[0].name}`,
+      created,
+      addMeshesToScene,
+      removeMeshesFromScene,
+      false,
+    );
+    historyRef.current.execute(cmd);
+    setStatus(`Duplicated ${created.length} object${created.length === 1 ? '' : 's'}`);
   };
+
+  const toggleSelectedLock = () => {
+    const targets = selectionRef.current.items;
+    if (targets.length === 0) return;
+    const nextLocked = !selectionRef.current.active?.userData.locked;
+    const prevStates = targets.map((m) => Boolean(m.userData.locked));
+    const applyLock = (vals: boolean[]) => {
+      targets.forEach((m, i) => { m.userData.locked = vals[i]; });
+      syncInspectorFromActive(selectionRef.current.active);
+      syncSelectionVisuals();
+      bumpScene();
+    };
+    const nextStates = targets.map(() => nextLocked);
+    applyLock(nextStates);
+    historyRef.current.push(new PropertyCommand(nextLocked ? 'Lock object(s)' : 'Unlock object(s)', prevStates, nextStates, applyLock));
+    setStatus(nextLocked ? `Locked ${targets.length} object${targets.length === 1 ? '' : 's'}` : `Unlocked ${targets.length} object${targets.length === 1 ? '' : 's'}`);
+  };
+
+  const deleteSelected = () => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    const candidates = selectionRef.current.items;
+    if (candidates.length === 0) return;
+    if (candidates.some((m) => m.userData.mergeOwner)) { setStatus('Select the Boolean Union result to remove this object.'); return; }
+    const targets = candidates.filter((m) => !m.userData.locked);
+    if (targets.length === 0) { setStatus('Unlock object(s) before deleting.'); return; }
+    const cmd = new DeleteObjectsCommand(
+      targets.length > 1 ? `Delete ${targets.length} objects` : `Delete ${targets[0].name}`,
+      targets,
+      addMeshesToScene,
+      removeMeshesFromScene,
+    );
+    historyRef.current.execute(cmd);
+    setStatus(`Deleted ${targets.length} object${targets.length === 1 ? '' : 's'} (Ctrl+Z to undo)`);
+  };
+
+  const copySelected = () => {
+    const sources = selectionRef.current.items.filter((m) => !m.userData.mergeOwner);
+    if (sources.length === 0) return;
+    clipboardRef.current.forEach(disposeClipboardItem);
+    clipboardRef.current = sources.map(serializeToClipboard);
+    setClipboardCount(clipboardRef.current.length);
+    setStatus(`Copied ${sources.length} object${sources.length === 1 ? '' : 's'} to clipboard`);
+  };
+
+  const pasteClipboard = () => {
+    if (clipboardRef.current.length === 0 || !sceneRef.current) {
+      setStatus('Clipboard is empty');
+      return;
+    }
+    const created = clipboardRef.current.map((item) =>
+      instantiateFromClipboard(item, new THREE.Vector3(0.75, 0, 0.75), wireframeRef.current),
+    );
+    const cmd = new CreateObjectsCommand(
+      created.length > 1 ? `Paste ${created.length} objects` : `Paste ${created[0].name}`,
+      created,
+      addMeshesToScene,
+      removeMeshesFromScene,
+      false,
+    );
+    historyRef.current.execute(cmd);
+    setStatus(`Pasted ${created.length} object${created.length === 1 ? '' : 's'}`);
+  };
+
+  const renameSelected = (rawName: string) => {
+    const mesh = selectionRef.current.active;
+    const trimmed = rawName.trim();
+    if (!mesh || !trimmed || trimmed === mesh.name) {
+      setNameDraft(mesh?.name ?? '');
+      return;
+    }
+    const prevName = mesh.name;
+    const applyName = (val: string) => {
+      mesh.name = val;
+      syncInspectorFromActive(selectionRef.current.active);
+      bumpScene();
+    };
+    applyName(trimmed);
+    historyRef.current.push(new PropertyCommand(`Rename to ${trimmed}`, prevName, trimmed, applyName));
+    setStatus(`Renamed "${prevName}" to "${trimmed}"`);
+  };
+
+  const updateSelectedLocation = (axis: Axis, value: number) => {
+    const mesh = selectionRef.current.active;
+    if (!mesh || mesh.userData.locked || !Number.isFinite(value)) return;
+    const before = captureTransform(mesh);
+    mesh.position[axis] = snapSettingsRef.current.enabled && (snapSettingsRef.current.gridSnap || snapSettingsRef.current.incrementSnap)
+      ? snapPosition(mesh.position.clone().setComponent(axis === 'x' ? 0 : axis === 'y' ? 1 : 2, value), snapSettingsRef.current)[axis]
+      : value;
+    mesh.updateMatrixWorld(true);
+    const owner = mesh.userData.mergeOwner as THREE.Mesh | undefined;
+    if (owner) {
+      rebuildMergedPreview(owner);
+      setMeshParts((owner.userData.sourceParts as THREE.Mesh[]).map((part) => ({ name: part.name, position: part.position.clone() })));
+    }
+    const after = captureTransform(mesh);
+    if (!transformsEqual(before, after)) {
+      historyRef.current.push(new TransformCommand(`Move ${mesh.name}`, [{ object: mesh, before, after }], () => { syncInspectorFromActive(selectionRef.current.active); syncSelectionVisuals(); }));
+    }
+    syncInspectorFromActive(mesh);
+    syncSelectionVisuals();
+  };
+
+  const updateSelectedRotation = (axis: Axis, deg: number) => {
+    const mesh = selectionRef.current.active;
+    if (!mesh || mesh.userData.locked || !Number.isFinite(deg)) return;
+    const before = captureTransform(mesh);
+    const nextEuler = mesh.rotation.clone();
+    nextEuler[axis] = THREE.MathUtils.degToRad(deg);
+    const finalEuler = snapSettingsRef.current.enabled && snapSettingsRef.current.angleSnap
+      ? snapRotationRad(nextEuler, snapSettingsRef.current)
+      : nextEuler;
+    mesh.rotation.copy(finalEuler);
+    mesh.updateMatrixWorld(true);
+    const after = captureTransform(mesh);
+    if (!transformsEqual(before, after)) {
+      historyRef.current.push(new TransformCommand(`Rotate ${mesh.name}`, [{ object: mesh, before, after }], () => { syncInspectorFromActive(selectionRef.current.active); syncSelectionVisuals(); }));
+    }
+    syncInspectorFromActive(mesh);
+    syncSelectionVisuals();
+  };
+
+  const updateSelectedScale = (axis: Axis, value: number) => {
+    const mesh = selectionRef.current.active;
+    if (!mesh || mesh.userData.locked || !Number.isFinite(value) || Math.abs(value) < 0.001) return;
+    const before = captureTransform(mesh);
+    if (uniformScaleRef.current) {
+      const ratio = value / (Math.abs(mesh.scale[axis]) < 0.0001 ? 1 : mesh.scale[axis]);
+      mesh.scale.multiplyScalar(ratio);
+    } else {
+      mesh.scale[axis] = value;
+    }
+    mesh.updateMatrixWorld(true);
+    const after = captureTransform(mesh);
+    if (!transformsEqual(before, after)) {
+      historyRef.current.push(new TransformCommand(`Scale ${mesh.name}`, [{ object: mesh, before, after }], () => { syncInspectorFromActive(selectionRef.current.active); syncSelectionVisuals(); }));
+    }
+    syncInspectorFromActive(mesh);
+    syncSelectionVisuals();
+  };
+
+  const resetSelectedTransform = (channels: { position?: boolean; rotation?: boolean; scale?: boolean } = { position: true, rotation: true, scale: true }) => {
+    const targets = selectionRef.current.items.filter((m) => !m.userData.locked);
+    if (targets.length === 0) return;
+    const entries = targets.map((mesh) => {
+      const before = captureTransform(mesh);
+      resetObjectTransform(mesh, channels);
+      return { object: mesh, before, after: captureTransform(mesh) };
+    }).filter((e) => !transformsEqual(e.before, e.after));
+    if (entries.length > 0) {
+      historyRef.current.push(new TransformCommand('Reset Transform', entries, () => { syncInspectorFromActive(selectionRef.current.active); syncSelectionVisuals(); }));
+    }
+    syncInspectorFromActive(selectionRef.current.active);
+    syncSelectionVisuals();
+    setStatus(`Reset transform on ${targets.length} object${targets.length === 1 ? '' : 's'}`);
+  };
+
+  const applySelectedTransform = (mode: 'scale' | 'rotation' | 'all' = 'all') => {
+    const targets = selectionRef.current.items.filter((m) => !m.userData.locked && !m.userData.isText && !m.userData.mergeOwner);
+    if (targets.length === 0) {
+      setStatus('Select an unlocked solid mesh to apply transform');
+      return;
+    }
+    const commands = targets.map((mesh) => {
+      const { previousGeometry, previousTransform } = applyObjectTransform(mesh, mode);
+      return new ApplyTransformCommand(`Apply ${mode} (${mesh.name})`, mesh, previousGeometry, previousTransform, () => {
+        syncInspectorFromActive(selectionRef.current.active);
+        syncSelectionVisuals();
+      });
+    });
+    historyRef.current.push(commands.length === 1 ? commands[0] : new BatchCommand(`Apply ${mode} (${commands.length} objects)`, commands));
+    syncInspectorFromActive(selectionRef.current.active);
+    syncSelectionVisuals();
+    setStatus(`Applied ${mode} transform to ${targets.length} object${targets.length === 1 ? '' : 's'}`);
+  };
+
+  const mirrorSelected = (axis: Axis) => {
+    const targets = selectionRef.current.items.filter((m) => !m.userData.locked);
+    if (targets.length === 0) return;
+    const pivot = computePivotPosition(targets, pivotModeRef.current, cursor3DRef.current, selectionRef.current.active);
+    const entries = targets.map((mesh) => {
+      const before = captureTransform(mesh);
+      mirrorObjectAlongAxis(mesh, axis, pivotModeRef.current === 'individual' ? mesh.position.clone() : pivot);
+      return { object: mesh, before, after: captureTransform(mesh) };
+    });
+    historyRef.current.push(new TransformCommand(`Mirror ${axis.toUpperCase()}`, entries, () => { syncInspectorFromActive(selectionRef.current.active); syncSelectionVisuals(); }));
+    syncInspectorFromActive(selectionRef.current.active);
+    syncSelectionVisuals();
+    setStatus(`Mirrored ${targets.length} object${targets.length === 1 ? '' : 's'} along ${axis.toUpperCase()}`);
+  };
+
+  const toggleObjectVisibility = (mesh: THREE.Mesh) => {
+    const prev = mesh.visible;
+    const applyVis = (val: boolean) => {
+      mesh.visible = val;
+      syncInspectorFromActive(selectionRef.current.active);
+      syncSelectionVisuals();
+      bumpScene();
+    };
+    applyVis(!prev);
+    historyRef.current.push(new PropertyCommand(prev ? `Hide ${mesh.name}` : `Show ${mesh.name}`, prev, !prev, applyVis));
+    setStatus(prev ? `Hidden ${mesh.name}` : `Shown ${mesh.name}`);
+  };
+
+  const toggleSelectedVisibility = () => {
+    const targets = selectionRef.current.items;
+    if (targets.length === 0) return;
+    const nextVis = !selectionRef.current.active?.visible;
+    const prevStates = targets.map((m) => m.visible);
+    const nextStates = targets.map(() => nextVis);
+    const applyVis = (vals: boolean[]) => {
+      targets.forEach((m, i) => { m.visible = vals[i]; });
+      syncInspectorFromActive(selectionRef.current.active);
+      syncSelectionVisuals();
+      bumpScene();
+    };
+    applyVis(nextStates);
+    historyRef.current.push(new PropertyCommand(nextVis ? 'Show object(s)' : 'Hide object(s)', prevStates, nextStates, applyVis));
+    setStatus(nextVis ? `Shown ${targets.length} object(s)` : `Hidden ${targets.length} object(s) (Alt+H to show all)`);
+  };
+
+  const showAllObjects = () => {
+    const hidden = objectsRef.current.filter((m) => !m.visible);
+    if (hidden.length === 0) return;
+    const applyVis = (val: boolean) => {
+      hidden.forEach((m) => { m.visible = val; });
+      syncInspectorFromActive(selectionRef.current.active);
+      syncSelectionVisuals();
+      bumpScene();
+    };
+    applyVis(true);
+    historyRef.current.push(new PropertyCommand('Show All', false, true, applyVis));
+    setStatus(`Shown ${hidden.length} hidden object${hidden.length === 1 ? '' : 's'}`);
+  };
+
+  const handleSelectAll = () => {
+    const next = selectAll(objectsRef.current, selectionRef.current.active, true);
+    applySelection(next, `Selected all (${next.items.length} objects)`);
+  };
+
+  const handleDeselectAll = () => {
+    applySelection(deselectAll(), 'Selection cleared');
+  };
+
+  const handleInvertSelection = () => {
+    const next = invertSelection(objectsRef.current, selectionRef.current, true);
+    applySelection(next, `Inverted selection (${next.items.length} selected)`);
+  };
+
+  const handleUndo = () => {
+    const cmd = historyRef.current.undo();
+    if (cmd) {
+      syncInspectorFromActive(selectionRef.current.active);
+      syncSelectionVisuals();
+      setStatus(`Undid: ${cmd.label}`);
+    }
+  };
+
+  const handleRedo = () => {
+    const cmd = historyRef.current.redo();
+    if (cmd) {
+      syncInspectorFromActive(selectionRef.current.active);
+      syncSelectionVisuals();
+      setStatus(`Redid: ${cmd.label}`);
+    }
+  };
+
+  const resetCursor3D = () => {
+    cursor3DRef.current.set(0, 0, 0);
+    cursorHelperRef.current?.position.set(0, 0, 0);
+    syncGizmoRef.current();
+    setStatus('3D Cursor reset to world origin (0, 0, 0)');
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isEditing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+      if (isEditing) return;
+
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+
+      if (mod && key === 'z' && !event.shiftKey) { event.preventDefault(); handleUndo(); return; }
+      if ((mod && key === 'z' && event.shiftKey) || (mod && key === 'y')) { event.preventDefault(); handleRedo(); return; }
+      if (mod && key === 'c') { event.preventDefault(); copySelected(); return; }
+      if (mod && key === 'v') { event.preventDefault(); pasteClipboard(); return; }
+      if (mod && key === 'i') { event.preventDefault(); handleInvertSelection(); return; }
+      if (event.shiftKey && key === 'd') { event.preventDefault(); duplicateSelected(); return; }
+      if (event.altKey && key === 'a') { event.preventDefault(); handleDeselectAll(); return; }
+      if (event.altKey && key === 'h') { event.preventDefault(); showAllObjects(); return; }
+      if (event.altKey && key === 'g') { event.preventDefault(); resetSelectedTransform({ position: true }); return; }
+      if (event.altKey && key === 'r') { event.preventDefault(); resetSelectedTransform({ rotation: true }); return; }
+      if (event.altKey && key === 's') { event.preventDefault(); resetSelectedTransform({ scale: true }); return; }
+
+      if (mod || event.altKey) return;
+      if (key === 'q') chooseTool('select');
+      else if (key === 'g') chooseTool('move');
+      else if (key === 'r') chooseTool('rotate');
+      else if (key === 's') chooseTool('scale');
+      else if (key === 'w') chooseTool('boxSelect');
+      else if (key === 'c') chooseTool('circleSelect');
+      else if (key === 'b') chooseTool('brush');
+      else if (key === 't') chooseTool('text');
+      else if (key === 'p') chooseTool('polygon');
+      else if (key === 'a') handleSelectAll();
+      else if (key === 'h') toggleSelectedVisibility();
+      else if (key === 'f') focusSelected();
+      else if (key === 'escape') handleDeselectAll();
+      else if (key === 'delete' || key === 'x') deleteSelected();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   const saveSceneFile = () => {
     const records = objectsRef.current.map(mesh => {
@@ -1219,13 +2068,37 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><span className="brand-mark">◈</span><span>BLENDER<span className="brand-light">WEB</span></span><small>3D CREATOR</small></div>
         <div className="workspace-mode">SCENE EDITOR <span>·</span> OBJECT MODE</div>
-        <div className="top-actions"><span className="save-state"><i /> Scene ready</span><button className="top-button" onClick={saveSceneFile}>Save Scene</button><button className="top-button" onClick={() => sceneFileInputRef.current?.click()}>Open Scene</button><button className="top-button" onClick={() => mergeObjects()}>Boolean Union</button>{meshTabAvailable && <button className={showMeshTab?'top-button mesh-tab-active':'top-button'} onClick={()=>setShowMeshTab(v=>!v)}>Mesh</button>}<button className="top-button primary-action" onClick={exportGLB}>Export .glb</button><button className="top-button" onClick={focusSelected}>Frame selected</button><button className="top-button" onClick={resetView}>Frame stage</button></div>
+        <div className="top-actions">
+          <span className="save-state"><i /> Scene ready</span>
+          <button className="top-button" disabled={!historyStatus.canUndo} title={historyStatus.undoLabel ? `Undo: ${historyStatus.undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'} onClick={handleUndo}>↶ Undo</button>
+          <button className="top-button" disabled={!historyStatus.canRedo} title={historyStatus.redoLabel ? `Redo: ${historyStatus.redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'} onClick={handleRedo}>↷ Redo</button>
+          <button className="top-button" onClick={saveSceneFile}>Save Scene</button>
+          <button className="top-button" onClick={() => sceneFileInputRef.current?.click()}>Open Scene</button>
+          <button className="top-button" onClick={() => mergeObjects()}>Boolean Union</button>
+          {meshTabAvailable && <button className={showMeshTab?'top-button mesh-tab-active':'top-button'} onClick={()=>setShowMeshTab(v=>!v)}>Mesh</button>}
+          <button className="top-button primary-action" onClick={exportGLB}>Export .glb</button>
+          <button className="top-button" onClick={focusSelected}>Frame selected</button>
+          <button className="top-button" onClick={resetView}>Frame stage</button>
+        </div>
       </header>
 
       <section className="workspace">
         <aside className="left-panel">
           <div className="panel-heading">TOOLS <span>01</span></div>
           <button className={'tool-button ' + (tool === 'select' ? 'active' : '')} onClick={() => chooseTool('select')}><b>↖</b><span>Select</span><kbd>Q</kbd></button>
+          <button className={'tool-button ' + (tool === 'move' ? 'active' : '')} onClick={() => chooseTool('move')}><b>✛</b><span>Move</span><kbd>G</kbd></button>
+          <button className={'tool-button ' + (tool === 'rotate' ? 'active' : '')} onClick={() => chooseTool('rotate')}><b>↻</b><span>Rotate</span><kbd>R</kbd></button>
+          <button className={'tool-button ' + (tool === 'scale' ? 'active' : '')} onClick={() => chooseTool('scale')}><b>⤢</b><span>Scale</span><kbd>S</kbd></button>
+          <button className={'tool-button ' + (tool === 'boxSelect' ? 'active' : '')} onClick={() => chooseTool('boxSelect')}><b>▢</b><span>Box select</span><kbd>W</kbd></button>
+          <button className={'tool-button ' + (tool === 'circleSelect' ? 'active' : '')} onClick={() => chooseTool('circleSelect')}><b>◯</b><span>Circle select</span><kbd>C</kbd></button>
+          {tool === 'circleSelect' && (
+            <div className="polygon-builder">
+              <span>Circle radius: {circleRadius}px · Shift+drag deselects</span>
+              <input className="range-control" type="range" min="18" max="160" step="2" value={circleRadius} onChange={(e) => setCircleRadius(Number(e.target.value))} />
+            </div>
+          )}
+          <div className="panel-divider" />
+          <div className="panel-heading">CREATE <span>02</span></div>
           <button className={'tool-button ' + (tool === 'add' ? 'active' : '')} onClick={() => chooseTool('add')}><b>＋</b><span>Place shape</span><kbd>A</kbd></button>
           <button className={'tool-button ' + (tool === 'brush' ? 'active' : '')} onClick={() => chooseTool('brush')}><b>✎</b><span>Paint brush</span><kbd>B</kbd></button>
           <button className={'tool-button ' + (tool === 'text' ? 'active' : '')} onClick={() => chooseTool('text')}><b>T</b><span>Text tool</span><kbd>T</kbd></button>
@@ -1281,32 +2154,244 @@ export default function App() {
         </aside>
 
         <section className="stage-area">
-          <div className="stage-toolbar"><div><span className="stage-dot" /> <b>3D STAGE</b><span className="stage-sub">{cameraView === 'perspective' ? 'Perspective' : cameraView[0].toUpperCase() + cameraView.slice(1) + ' view'}</span></div><div className="stage-controls"><button className={cameraView === 'perspective' ? 'control-active' : ''} onClick={() => setCameraPreset('perspective')}>Persp</button><button className={cameraView === 'top' ? 'control-active' : ''} onClick={() => setCameraPreset('top')}>Top</button><button className={cameraView === 'front' ? 'control-active' : ''} onClick={() => setCameraPreset('front')}>Front</button><button className={cameraView === 'right' ? 'control-active' : ''} onClick={() => setCameraPreset('right')}>Right</button><button onClick={() => setShowGrid((v) => !v)} className={showGrid ? 'control-active' : ''}>▦ Grid</button><label className="mesh-toggle"><input type="checkbox" checked={showMesh} onChange={e=>setShowMesh(e.target.checked)}/> View Mesh</label><button onClick={resetView}>⌖ Focus</button><span className="stage-divider" /><span>XYZ</span></div></div>
+          <div className="stage-toolbar">
+            <div>
+              <span className="stage-dot" /> <b>3D STAGE</b>
+              <span className="stage-sub">{cameraView === 'perspective' ? 'Perspective' : cameraView[0].toUpperCase() + cameraView.slice(1) + ' view'}</span>
+            </div>
+            <div className="stage-controls">
+              <div className="axis-lock-group" title="Axis constraints for transform gizmos">
+                {(['x', 'y', 'z'] as Axis[]).map((ax) => (
+                  <button
+                    key={ax}
+                    className={`axis-lock-btn axis-lock-${ax} ${axisLock[ax] ? 'unlocked' : 'locked'}`}
+                    onClick={() => setAxisLock((prev) => toggleAxisLock(prev, ax))}
+                    title={axisLock[ax] ? `${ax.toUpperCase()} axis enabled (click to lock)` : `${ax.toUpperCase()} axis locked (click to enable)`}
+                  >
+                    {ax.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+              <span className="stage-divider" />
+              <select
+                className="stage-select"
+                aria-label="Pivot mode"
+                value={pivotMode}
+                onChange={(e) => { setPivotMode(e.target.value as PivotMode); setStatus(`Pivot mode: ${e.target.value}`); }}
+                title="Transform Pivot Point"
+              >
+                <option value="median">Pivot: Median</option>
+                <option value="individual">Pivot: Individual</option>
+                <option value="cursor">Pivot: 3D Cursor</option>
+              </select>
+              <button
+                className={snapSettings.enabled ? 'control-active snap-active' : ''}
+                onClick={() => setSnapSettings((s) => ({ ...s, enabled: !s.enabled }))}
+                title="Toggle Snapping"
+              >
+                🧲 Snap
+              </button>
+              <button
+                className={showSnapPanel ? 'control-active' : ''}
+                onClick={() => setShowSnapPanel((v) => !v)}
+                title="Snap Settings"
+              >
+                ⚙
+              </button>
+              <button onClick={resetCursor3D} title="Reset 3D Cursor to origin (Shift+Right-Click places cursor)">
+                ⊕
+              </button>
+              <span className="stage-divider" />
+              <button className={cameraView === 'perspective' ? 'control-active' : ''} onClick={() => setCameraPreset('perspective')}>Persp</button>
+              <button className={cameraView === 'top' ? 'control-active' : ''} onClick={() => setCameraPreset('top')}>Top</button>
+              <button className={cameraView === 'front' ? 'control-active' : ''} onClick={() => setCameraPreset('front')}>Front</button>
+              <button className={cameraView === 'right' ? 'control-active' : ''} onClick={() => setCameraPreset('right')}>Right</button>
+              <button onClick={() => setShowGrid((v) => !v)} className={showGrid ? 'control-active' : ''}>▦ Grid</button>
+              <label className="mesh-toggle"><input type="checkbox" checked={showMesh} onChange={e=>setShowMesh(e.target.checked)}/> View Mesh</label>
+              <button onClick={resetView}>⌖ Focus</button>
+            </div>
+          </div>
           <div className="viewport-wrap" ref={hostRef} style={{ backgroundImage: showGrid ? undefined : 'none' }}><input ref={sceneFileInputRef} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void loadSceneFile(file); event.target.value = ''; }} />
+            {showSnapPanel && (
+              <div className="snap-popover" onPointerDown={(e) => e.stopPropagation()}>
+                <div className="snap-popover-head">
+                  <strong>SNAPPING & CONSTRAINTS</strong>
+                  <button onClick={() => setShowSnapPanel(false)}>✕</button>
+                </div>
+                <label className="snap-row">
+                  <span><input type="checkbox" checked={snapSettings.gridSnap} onChange={(e) => setSnapSettings((s) => ({ ...s, gridSnap: e.target.checked }))} /> Grid snap</span>
+                  <input type="number" min="0.05" max="10" step="0.05" value={snapSettings.gridSize} onChange={(e) => setSnapSettings((s) => ({ ...s, gridSize: Math.max(0.05, Number(e.target.value) || 0.5) }))} />
+                </label>
+                <label className="snap-row">
+                  <span><input type="checkbox" checked={snapSettings.angleSnap} onChange={(e) => setSnapSettings((s) => ({ ...s, angleSnap: e.target.checked }))} /> Angle snap (°)</span>
+                  <input type="number" min="1" max="180" step="1" value={snapSettings.angleStepDeg} onChange={(e) => setSnapSettings((s) => ({ ...s, angleStepDeg: Math.max(1, Number(e.target.value) || 15) }))} />
+                </label>
+                <label className="snap-row">
+                  <span><input type="checkbox" checked={snapSettings.incrementSnap} onChange={(e) => setSnapSettings((s) => ({ ...s, incrementSnap: e.target.checked }))} /> Increment snap</span>
+                  <input type="number" min="0.01" max="5" step="0.05" value={snapSettings.moveIncrement} onChange={(e) => setSnapSettings((s) => ({ ...s, moveIncrement: Math.max(0.01, Number(e.target.value) || 0.25) }))} />
+                </label>
+                <label className="snap-row">
+                  <span>Scale step</span>
+                  <input type="number" min="0.01" max="2" step="0.05" value={snapSettings.scaleIncrement} onChange={(e) => setSnapSettings((s) => ({ ...s, scaleIncrement: Math.max(0.01, Number(e.target.value) || 0.1) }))} />
+                </label>
+                <div className="snap-hint">Shift + Right-Click places the 3D Cursor on the stage.</div>
+              </div>
+            )}
+            {boxSelectRect && (
+              <div
+                className="box-select-rect"
+                style={{
+                  left: Math.min(boxSelectRect.x1, boxSelectRect.x2),
+                  top: Math.min(boxSelectRect.y1, boxSelectRect.y2),
+                  width: Math.abs(boxSelectRect.x2 - boxSelectRect.x1),
+                  height: Math.abs(boxSelectRect.y2 - boxSelectRect.y1),
+                }}
+              />
+            )}
+            {tool === 'circleSelect' && circleReticle && (
+              <div
+                className="circle-select-reticle"
+                style={{
+                  left: circleReticle.x - circleRadius,
+                  top: circleReticle.y - circleRadius,
+                  width: circleRadius * 2,
+                  height: circleRadius * 2,
+                }}
+              />
+            )}
             {!showGrid && <div className="grid-off" />}
             {tool === 'add' && <div className="viewport-tip">＋ Click the stage to place a {shape}</div>}
+            {tool === 'boxSelect' && <div className="viewport-tip">▢ Drag box to select objects · Shift+drag adds</div>}
+            {tool === 'circleSelect' && <div className="viewport-tip">◯ Drag to circle-select · Shift+drag deselects</div>}
             {tool === 'polygon' && <div className="viewport-tip">⬠ Click to add polygon corners · {polygonPointCount} points · Finish in Object Tools</div>}
-            {tool === 'brush' && <div className="viewport-tip">✎ Drag on an object to paint</div>}{tool === 'text' && <div className="viewport-tip">T Click the stage to place text</div>}
+            {tool === 'brush' && <div className="viewport-tip">✎ Drag on an object to paint</div>}
+            {tool === 'text' && <div className="viewport-tip">T Click the stage to place text</div>}
              {selectedRef.current && <div ref={inspectorElementRef} className="floating-inspector" onPointerDown={event => event.stopPropagation()}>
-               <div className="floating-inspector-head"><strong>{selectedName}</strong><span>{selectedRef.current.userData.locked ? 'LOCKED' : 'OBJECT'}</span></div><div className="floating-object-actions"><button onClick={duplicateSelected}>Duplicate</button><button onClick={toggleSelectedLock}>{selectedRef.current.userData.locked ? 'Unlock' : 'Lock'}</button><button className="danger-action" onClick={deleteSelected}>Delete</button></div>
-               <div className="floating-inspector-grid">
-                 <label>X · Length<input type="number" min="0.001" step="any" disabled={Boolean(selectedRef.current?.userData.locked)} value={dimensionDrafts.length} onChange={event => setDimensionDrafts(current => ({ ...current, length: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.length); if (dimensionDrafts.length.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('x', value); else setDimensionDrafts(current => ({ ...current, length: inspector.length.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
-                 <label>Z · Breadth<input type="number" min="0.001" step="any" disabled={Boolean(selectedRef.current?.userData.locked)} value={dimensionDrafts.breadth} onChange={event => setDimensionDrafts(current => ({ ...current, breadth: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.breadth); if (dimensionDrafts.breadth.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('z', value); else setDimensionDrafts(current => ({ ...current, breadth: inspector.breadth.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
-                 <label>Y · Height<input type="number" min="0.001" step="any" disabled={Boolean(selectedRef.current?.userData.locked)} value={dimensionDrafts.height} onChange={event => setDimensionDrafts(current => ({ ...current, height: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.height); if (dimensionDrafts.height.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('y', value); else setDimensionDrafts(current => ({ ...current, height: inspector.height.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
+               <div className="floating-inspector-head">
+                 <input
+                   className="floating-name-input"
+                   aria-label="Object name"
+                   value={nameDraft}
+                   onChange={(e) => setNameDraft(e.target.value)}
+                   onBlur={() => renameSelected(nameDraft)}
+                   onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { setNameDraft(selectedRef.current?.name ?? ''); e.currentTarget.blur(); } }}
+                 />
+                 <span className="floating-badge">{selectedIds.length > 1 ? `${selectedIds.length} SEL` : transformState.locked ? 'LOCKED' : 'OBJECT'}</span>
+                 <button className="floating-collapse-btn" onClick={() => setInspectorExpanded((v) => !v)} title={inspectorExpanded ? 'Collapse Inspector' : 'Expand Inspector'}>{inspectorExpanded ? '▾' : '▸'}</button>
                </div>
-               <label className="floating-opacity"><span>Opacity <b>{Math.round(inspector.opacity*100)}%</b></span><input type="range" min="0" max="1" step="0.01" disabled={Boolean(selectedRef.current?.userData.locked)} value={inspector.opacity} onChange={event=>updateSelectedMaterial({opacity:Number(event.target.value)})}/></label>
-               <label className="floating-color"><span>Color</span><input type="color" disabled={Boolean(selectedRef.current?.userData.locked)} value={inspector.color} onChange={event=>updateSelectedMaterial({color:event.target.value})}/></label>
+               <div className="floating-object-actions">
+                 <button onClick={duplicateSelected} title="Duplicate (Shift+D)">Duplicate</button>
+                 <button onClick={copySelected} title="Copy (Ctrl+C)">Copy</button>
+                 <button onClick={pasteClipboard} disabled={clipboardCount === 0} title="Paste (Ctrl+V)">Paste</button>
+                 <button onClick={toggleSelectedVisibility} title="Hide / Show (H)">{transformState.visible ? 'Hide' : 'Show'}</button>
+                 <button onClick={toggleSelectedLock}>{transformState.locked ? 'Unlock' : 'Lock'}</button>
+                 <button className="danger-action" onClick={deleteSelected} title="Delete (X / Del)">Delete</button>
+               </div>
+               {inspectorExpanded && (
+                 <>
+                   <div className="floating-inspector-section"><span>LOCATION</span><button onClick={() => resetSelectedTransform({ position: true })} title="Reset Location (Alt+G)">↺</button></div>
+                   <div className="floating-inspector-grid">
+                     {(['x', 'y', 'z'] as Axis[]).map((ax) => (
+                       <label key={`loc-${ax}`} className={`axis-label-${ax}`}>{ax.toUpperCase()}
+                         <input type="number" step="0.1" disabled={transformState.locked} value={locDrafts[ax]} onChange={(e) => setLocDrafts((c) => ({ ...c, [ax]: e.target.value }))} onBlur={() => { const v = Number(locDrafts[ax]); if (locDrafts[ax].trim() && Number.isFinite(v)) updateSelectedLocation(ax, v); else setLocDrafts((c) => ({ ...c, [ax]: transformState.loc[ax].toFixed(3) })); }} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+                       </label>
+                     ))}
+                   </div>
+                   <div className="floating-inspector-section"><span>ROTATION (°)</span><button onClick={() => resetSelectedTransform({ rotation: true })} title="Reset Rotation (Alt+R)">↺</button></div>
+                   <div className="floating-inspector-grid">
+                     {(['x', 'y', 'z'] as Axis[]).map((ax) => (
+                       <label key={`rot-${ax}`} className={`axis-label-${ax}`}>{ax.toUpperCase()}
+                         <input type="number" step="1" disabled={transformState.locked} value={rotDrafts[ax]} onChange={(e) => setRotDrafts((c) => ({ ...c, [ax]: e.target.value }))} onBlur={() => { const v = Number(rotDrafts[ax]); if (rotDrafts[ax].trim() && Number.isFinite(v)) updateSelectedRotation(ax, v); else setRotDrafts((c) => ({ ...c, [ax]: transformState.rot[ax].toFixed(1) })); }} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+                       </label>
+                     ))}
+                   </div>
+                   <div className="floating-inspector-section">
+                     <span>SCALE</span>
+                     <div className="floating-section-tools">
+                       <label className="uniform-toggle" title="Toggle uniform scaling"><input type="checkbox" checked={uniformScale} onChange={(e) => setUniformScale(e.target.checked)} /> Uniform</label>
+                       <button onClick={() => resetSelectedTransform({ scale: true })} title="Reset Scale (Alt+S)">↺</button>
+                     </div>
+                   </div>
+                   <div className="floating-inspector-grid">
+                     {(['x', 'y', 'z'] as Axis[]).map((ax) => (
+                       <label key={`scl-${ax}`} className={`axis-label-${ax}`}>{ax.toUpperCase()}
+                         <input type="number" step="0.05" disabled={transformState.locked} value={scaleDrafts[ax]} onChange={(e) => setScaleDrafts((c) => ({ ...c, [ax]: e.target.value }))} onBlur={() => { const v = Number(scaleDrafts[ax]); if (scaleDrafts[ax].trim() && Number.isFinite(v) && Math.abs(v) >= 0.001) updateSelectedScale(ax, v); else setScaleDrafts((c) => ({ ...c, [ax]: transformState.scale[ax].toFixed(3) })); }} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+                       </label>
+                     ))}
+                   </div>
+                   <div className="floating-inspector-section"><span>DIMENSIONS</span></div>
+                   <div className="floating-inspector-grid">
+                     <label>X · Length<input type="number" min="0.001" step="any" disabled={transformState.locked} value={dimensionDrafts.length} onChange={event => setDimensionDrafts(current => ({ ...current, length: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.length); if (dimensionDrafts.length.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('x', value); else setDimensionDrafts(current => ({ ...current, length: inspector.length.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
+                     <label>Z · Breadth<input type="number" min="0.001" step="any" disabled={transformState.locked} value={dimensionDrafts.breadth} onChange={event => setDimensionDrafts(current => ({ ...current, breadth: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.breadth); if (dimensionDrafts.breadth.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('z', value); else setDimensionDrafts(current => ({ ...current, breadth: inspector.breadth.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
+                     <label>Y · Height<input type="number" min="0.001" step="any" disabled={transformState.locked} value={dimensionDrafts.height} onChange={event => setDimensionDrafts(current => ({ ...current, height: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.height); if (dimensionDrafts.height.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('y', value); else setDimensionDrafts(current => ({ ...current, height: inspector.height.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
+                   </div>
+                   <div className="floating-mirror-row">
+                     <button disabled={transformState.locked} onClick={() => mirrorSelected('x')}>Mirror X</button>
+                     <button disabled={transformState.locked} onClick={() => mirrorSelected('y')}>Mirror Y</button>
+                     <button disabled={transformState.locked} onClick={() => mirrorSelected('z')}>Mirror Z</button>
+                     <button disabled={transformState.locked} onClick={() => resetSelectedTransform()}>Reset All</button>
+                     <button disabled={transformState.locked} onClick={() => applySelectedTransform('all')}>Apply</button>
+                   </div>
+                   <label className="floating-opacity"><span>Opacity <b>{Math.round(inspector.opacity*100)}%</b></span><input type="range" min="0" max="1" step="0.01" disabled={transformState.locked} value={inspector.opacity} onChange={event=>updateSelectedMaterial({opacity:Number(event.target.value)})}/></label>
+                   <label className="floating-color"><span>Color</span><input type="color" disabled={transformState.locked} value={inspector.color} onChange={event=>updateSelectedMaterial({color:event.target.value})}/></label>
+                 </>
+               )}
              </div>}
           </div>
-          <div className="stage-footer"><span>{status}</span><span>{objectCount} object{objectCount === 1 ? '' : 's'}</span><span>Orbit: drag · Zoom: wheel · Pan: right drag</span></div>
+          <div className="stage-footer"><span>{status}</span><span>{selectedIds.length > 0 ? `${selectedIds.length} selected · ` : ''}{objectCount} object{objectCount === 1 ? '' : 's'}</span><span>G: Move · R: Rotate · S: Scale · Shift+RMB: Cursor</span></div>
         </section>
 
         <aside className={"right-panel " + (mobileInspectorOpen ? "inspector-open" : "")}>
           {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select the merged result or one of its source parts'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><label className="mesh-vector-toggle"><input type="checkbox" checked={showMeshVectorPoints} onChange={event=>setShowMeshVectorPoints(event.target.checked)}/> <span><b>Mesh Vector Points</b><small>Show draggable corners, edge midpoints and face points</small></span></label><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
           <div className="panel-heading">SCENE OUTLINER <span>{objectCount}</span></div>
+          <div className="outliner-selection-bar">
+            <button onClick={handleSelectAll} title="Select All (A)">All</button>
+            <button onClick={handleDeselectAll} title="Deselect All (Alt+A)">None</button>
+            <button onClick={handleInvertSelection} title="Invert Selection (Ctrl+I)">Invert</button>
+            <button onClick={showAllObjects} title="Show All Hidden (Alt+H)">Show All</button>
+          </div>
           <div className="outliner-row"><span>▾</span><span className="collection-icon">▰</span><b>Scene Collection</b></div>
           <div className="outliner-row nested"><span>◉</span><span className="object-icon">▱</span><span>Stage</span></div>
-          {objectsRef.current.length === 0 ? <p className="outliner-empty">No objects yet. Choose a primitive, then click the 3D stage.</p> : objectsRef.current.map((mesh) => <button type="button" className={'outliner-row nested outliner-object ' + (selectedName === mesh.name ? 'selected-row' : '')} key={mesh.uuid} onClick={() => { selectedRef.current = mesh; setIsTextSelected(Boolean(mesh.userData.isText)); setPosition({x:mesh.position.x,y:mesh.position.y,z:mesh.position.z}); if(mergeQueueRef.current.length&&!mesh.userData.isText&&!mergeQueueRef.current.includes(mesh)){pendingMergeRef.current=mesh;setMergePrompt({first:mergeQueueRef.current.map(m=>m.name).join(', '),second:mesh.name});} setSelectedName(mesh.name); const bounds = new THREE.Box3().setFromObject(mesh); const size = bounds.getSize(new THREE.Vector3()); const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial; setInspector({ length: Number(size.x.toFixed(3)), breadth: Number(size.z.toFixed(3)), height: Number(size.y.toFixed(3)), opacity: mat.opacity, color: '#' + mat.color.getHexString() }); setStatus('Selected ' + mesh.name); }}><span>◉</span><span className="object-icon">◇</span><span>{mesh.name}</span></button>)}
+          {objectsRef.current.length === 0 ? <p className="outliner-empty">No objects yet. Choose a primitive, then click the 3D stage.</p> : objectsRef.current.map((mesh) => {
+            const isActive = selectionRef.current.active === mesh;
+            const isSelected = selectedIds.includes(mesh.uuid);
+            return (
+              <div
+                className={'outliner-row nested outliner-object ' + (isActive ? 'selected-row' : isSelected ? 'multi-selected-row' : '')}
+                key={mesh.uuid}
+              >
+                <button
+                  type="button"
+                  className="outliner-select-btn"
+                  onClick={(event) => {
+                    if (mergeQueueRef.current.length && !mesh.userData.isText && !mergeQueueRef.current.includes(mesh)) {
+                      pendingMergeRef.current = mesh;
+                      setMergePrompt({ first: mergeQueueRef.current.map((m) => m.name).join(', '), second: mesh.name });
+                    }
+                    if (event.shiftKey) {
+                      const next = toggleSelection(selectionRef.current, mesh);
+                      applySelection(next, `${next.items.length} object${next.items.length === 1 ? '' : 's'} selected`);
+                    } else {
+                      applySelection(selectSingle(mesh), 'Selected ' + mesh.name);
+                    }
+                  }}
+                >
+                  <span>◉</span>
+                  <span className="object-icon">◇</span>
+                  <span className={'outliner-name ' + (!mesh.visible ? 'hidden-object' : '')}>{mesh.name}</span>
+                </button>
+                {Boolean(mesh.userData.locked) && <span className="outliner-flag" title="Locked">🔒</span>}
+                <button
+                  type="button"
+                  className="outliner-eye-btn"
+                  onClick={(e) => { e.stopPropagation(); toggleObjectVisibility(mesh); }}
+                  title={mesh.visible ? 'Hide object' : 'Show object'}
+                >
+                  {mesh.visible ? '👁' : '◌'}
+                </button>
+              </div>
+            );
+          })}
           <div className="panel-divider" />
           <div className="panel-heading">MODELING <span>04</span></div>
           <button className="model-action" onClick={() => mergeObjects()}>Boolean Union (fuse solids)</button>

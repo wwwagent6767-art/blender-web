@@ -862,3 +862,59 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 .custom-triangle-count{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 8px;border:1px solid #414e5e;border-radius:5px;background:#202a34;color:#aab8c8;font-size:9px}
 .custom-triangle-count strong{color:#d7e8fa;font:700 13px ui-monospace,monospace}
+
+/* Object Control System (Part 1) styles */
+.top-button:disabled { opacity: 0.42; cursor: not-allowed; }
+.axis-lock-group { display: inline-flex; gap: 2px; background: #1a1f27; border: 1px solid #3c4654; border-radius: 5px; padding: 2px; }
+.axis-lock-btn { min-width: 22px; min-height: 22px !important; padding: 2px 5px !important; font-size: 9px !important; font-weight: 800; border-radius: 3px !important; transition: background .12s, opacity .12s; }
+.axis-lock-x.unlocked { background: #6b2e33 !important; color: #ff9fa6 !important; border-color: #a94c53 !important; }
+.axis-lock-y.unlocked { background: #264f39 !important; color: #8ff0b8 !important; border-color: #3e8760 !important; }
+.axis-lock-z.unlocked { background: #254066 !important; color: #8bc2ff !important; border-color: #4678bd !important; }
+.axis-lock-btn.locked { opacity: 0.35; text-decoration: line-through; }
+.stage-select { height: 26px; padding: 0 6px; border: 1px solid #454f5e; border-radius: 4px; background: #222832; color: #d5deea; font-size: 9px; font-weight: 650; }
+.snap-active { border-color: #d9824e !important; background: #493428 !important; color: #ffc89c !important; }
+.snap-popover { position: absolute; z-index: 14; top: 8px; right: 12px; width: 228px; padding: 10px 11px; border: 1px solid #596779; border-radius: 7px; background: #1d232df2; backdrop-filter: blur(10px); box-shadow: 0 12px 30px #0008; display: flex; flex-direction: column; gap: 7px; }
+.snap-popover-head { display: flex; align-items: center; justify-content: space-between; font-size: 9px; letter-spacing: .12em; color: #f0a06b; padding-bottom: 5px; border-bottom: 1px solid #353e4b; }
+.snap-popover-head button { border: 0; background: transparent; color: #9aa7b8; padding: 0 3px; font-size: 11px; }
+.snap-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10px; color: #c9d2df; }
+.snap-row span { display: inline-flex; align-items: center; gap: 6px; }
+.snap-row input[type=checkbox] { accent-color: #e69a63; }
+.snap-row input[type=number] { width: 64px; padding: 4px 5px; border: 1px solid #465364; border-radius: 4px; background: #151a22; color: #edf2f8; font: 600 10px ui-monospace, monospace; }
+.snap-hint { font-size: 9px; color: #8c99aa; padding-top: 4px; border-top: 1px solid #2f3744; line-height: 1.4; }
+.box-select-rect { position: absolute; z-index: 10; pointer-events: none; border: 1.5px dashed #f19a57; background: rgba(241, 154, 87, 0.14); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); }
+.circle-select-reticle { position: absolute; z-index: 10; pointer-events: none; border-radius: 50%; border: 1.5px solid #f19a57; background: rgba(241, 154, 87, 0.08); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); }
+
+/* Upgraded floating Property Inspector */
+.floating-inspector { width: 312px; max-height: calc(100% - 28px); overflow-y: auto; scrollbar-width: thin; }
+.floating-name-input { flex: 1; min-width: 0; background: #171d25; border: 1px solid #455264; border-radius: 4px; color: #f1f5fa; font-size: 11px; font-weight: 700; padding: 4px 6px; outline: none; }
+.floating-name-input:focus { border-color: #e69a63; }
+.floating-badge { font-size: 8px; letter-spacing: .09em; color: #e8a16d; font-weight: 800; white-space: nowrap; }
+.floating-collapse-btn { border: 1px solid #485465; background: #262e39; color: #c4cedb; border-radius: 4px; padding: 2px 6px; font-size: 10px; line-height: 1.2; }
+.floating-inspector-section { display: flex; align-items: center; justify-content: space-between; margin: 7px 0 3px; color: #e6a16d; font-size: 9px; font-weight: 800; letter-spacing: .12em; }
+.floating-inspector-section button { border: 1px solid #495567; background: #28313d; color: #cfd8e3; border-radius: 3px; padding: 1px 5px; font-size: 10px; }
+.floating-inspector-section button:hover { border-color: #d9824e; color: #fff; }
+.floating-section-tools { display: inline-flex; align-items: center; gap: 6px; }
+.uniform-toggle { display: inline-flex; align-items: center; gap: 3px; font-size: 9px; font-weight: 600; color: #aab6c6; letter-spacing: 0; text-transform: none; }
+.uniform-toggle input { accent-color: #e69a63; }
+.floating-inspector-grid { margin: 4px 0 6px; }
+.axis-label-x { color: #f4959c !important; }
+.axis-label-y { color: #8de6b2 !important; }
+.axis-label-z { color: #8ec0ff !important; }
+.floating-mirror-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; margin: 7px 0 6px; }
+.floating-mirror-row button { padding: 5px 2px; border: 1px solid #4b5869; border-radius: 4px; background: #2c3542; color: #dde5ef; font-size: 9px; font-weight: 650; white-space: nowrap; }
+.floating-mirror-row button:hover:not(:disabled) { border-color: #d18a5c; background: #384353; }
+.floating-mirror-row button:disabled { opacity: 0.4; cursor: not-allowed; }
+.floating-object-actions button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Outliner multi-selection and visibility */
+.outliner-selection-bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 0 0 8px; }
+.outliner-selection-bar button { padding: 4px 4px; border: 1px solid #434e5e; border-radius: 4px; background: #2b323d; color: #cbd4df; font-size: 9px; font-weight: 650; }
+.outliner-selection-bar button:hover { border-color: #d18a5c; background: #37404e; color: #fff; }
+.outliner-row.outliner-object { padding-left: 16px; padding-right: 4px; gap: 4px; }
+.outliner-row.multi-selected-row { background: #2b3d52; box-shadow: inset 2px 0 #5eb4ff; color: #e8f3ff; }
+.outliner-select-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; border: 0; background: transparent; color: inherit; padding: 0; text-align: left; }
+.outliner-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outliner-name.hidden-object { opacity: 0.45; text-decoration: line-through; }
+.outliner-flag { font-size: 9px; opacity: 0.85; }
+.outliner-eye-btn { border: 0; background: transparent; color: #9eaab9; font-size: 11px; padding: 2px 4px; border-radius: 3px; }
+.outliner-eye-btn:hover { background: #3d4756; color: #fff; }
