@@ -5,8 +5,8 @@ import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ADDITION, Brush, Evaluator } from 'three-bvh-csg';
 
-type ShapeKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'torus' | 'sun';
-type ToolMode = 'select' | 'add' | 'brush' | 'text';
+type ShapeKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'torus' | 'sun' | 'capsule' | 'icosahedron' | 'octahedron' | 'dodecahedron' | 'tetrahedron' | 'torusKnot';
+type ToolMode = 'select' | 'add' | 'brush' | 'text' | 'polygon';
 
 const SHAPES: { id: ShapeKind; label: string; icon: string }[] = [
   { id: 'box', label: 'Cube', icon: '▧' },
@@ -15,6 +15,12 @@ const SHAPES: { id: ShapeKind; label: string; icon: string }[] = [
   { id: 'cone', label: 'Cone', icon: '▲' },
   { id: 'torus', label: 'Torus', icon: '◎' },
   { id: 'sun', label: 'Sun', icon: '☼' },
+  { id: 'capsule', label: 'Capsule', icon: '⬭' },
+  { id: 'icosahedron', label: 'Icosahedron', icon: '⬡' },
+  { id: 'octahedron', label: 'Octahedron', icon: '◇' },
+  { id: 'dodecahedron', label: 'Dodecahedron', icon: '⬢' },
+  { id: 'tetrahedron', label: 'Tetrahedron', icon: '△' },
+  { id: 'torusKnot', label: 'Torus Knot', icon: '♧' },
 ];
 
 function hsvToHex(h: number, s: number, v: number): string {
@@ -67,7 +73,13 @@ export default function App() {
   const [meshTabAvailable,setMeshTabAvailable]=useState(false);
   const [showMeshTab,setShowMeshTab]=useState(false);
   const [meshEditActive,setMeshEditActive]=useState(false);
+  const [showMeshVectorPoints,setShowMeshVectorPoints]=useState(false);
+  const [meshGeometryRevision,setMeshGeometryRevision]=useState(0);
+  const vectorHandlesRef=useRef<THREE.Group|null>(null);
   const [meshParts,setMeshParts]=useState<{name:string;position:THREE.Vector3}[]>([]);
+  const [showShapePalette,setShowShapePalette]=useState(true);
+  const [polygonPointCount,setPolygonPointCount]=useState(0);
+  const polygonPointsRef=useRef<THREE.Vector2[]>([]);
   const meshEditBackupRef=useRef<{mesh:THREE.Mesh;geometry:THREE.BufferGeometry;material:THREE.Material|THREE.Material[]}|null>(null);
   const [tool, setTool] = useState<ToolMode>('select');
   const [shape, setShape] = useState<ShapeKind>('box');
@@ -101,6 +113,31 @@ export default function App() {
   useEffect(() => { brushOpacityRef.current = brushOpacity; }, [brushOpacity]);
   useEffect(() => { brushHardnessRef.current = brushHardness; }, [brushHardness]);
   useEffect(() => { eraserRef.current = eraser; }, [eraser]);
+  useEffect(() => {
+    const scene=sceneRef.current;
+    const mesh=meshEditActive?selectedRef.current:null;
+    const previous=vectorHandlesRef.current;
+    if(previous&&scene){scene.remove(previous);previous.traverse(child=>{if(child instanceof THREE.Mesh){child.geometry.dispose();(child.material as THREE.Material).dispose();}});vectorHandlesRef.current=null;}
+    if(!scene||!mesh||!showMeshVectorPoints)return;
+    const geometry=mesh.geometry;const position=geometry.getAttribute('position');if(!position)return;
+    const groups=new Map<string,number[]>();
+    const key=(x:number,y:number,z:number)=>`${x.toFixed(5)},${y.toFixed(5)},${z.toFixed(5)}`;
+    for(let i=0;i<position.count;i++){const k=key(position.getX(i),position.getY(i),position.getZ(i));const list=groups.get(k)||[];list.push(i);groups.set(k,list);}
+    const points=new Map<string,{center:THREE.Vector3;indices:number[];kind:'vertex'|'edge'|'face'}>();
+    groups.forEach((indices,k)=>{const i=indices[0];points.set('v:'+k,{center:new THREE.Vector3(position.getX(i),position.getY(i),position.getZ(i)),indices,kind:'vertex'});});
+    const endpointIndices=(v:THREE.Vector3)=>groups.get(key(v.x,v.y,v.z))||[];
+    const edgeSeen=new Set<string>();
+    for(let i=0;i+2<position.count;i+=3){
+      const verts=[0,1,2].map(j=>new THREE.Vector3(position.getX(i+j),position.getY(i+j),position.getZ(i+j)));
+      for(const [a,b] of [[0,1],[1,2],[2,0]]){const ka=key(verts[a].x,verts[a].y,verts[a].z),kb=key(verts[b].x,verts[b].y,verts[b].z);const ek=[ka,kb].sort().join('|');if(edgeSeen.has(ek))continue;edgeSeen.add(ek);const indices=[...endpointIndices(verts[a]),...endpointIndices(verts[b])];points.set('e:'+ek,{center:verts[a].clone().add(verts[b]).multiplyScalar(.5),indices,kind:'edge'});}
+      const center=verts[0].clone().add(verts[1]).add(verts[2]).multiplyScalar(1/3);const fk=`${i}:${key(center.x,center.y,center.z)}`;points.set('f:'+fk,{center,indices:[...endpointIndices(verts[0]),...endpointIndices(verts[1]),...endpointIndices(verts[2])],kind:'face'});
+    }
+    const bounds=geometry.boundingBox||new THREE.Box3().setFromBufferAttribute(position as THREE.BufferAttribute);const size=bounds.getSize(new THREE.Vector3());const radius=Math.max(.018,Math.min(.045,Math.max(size.x,size.y,size.z)*.018));
+    const group=new THREE.Group();group.name='__mesh_vector_points';
+    points.forEach(point=>{const material=new THREE.MeshBasicMaterial({color:point.kind==='vertex'?0xffd08a:point.kind==='edge'?0x73c7ff:0x9be5b1,depthTest:false});const handle=new THREE.Mesh(new THREE.SphereGeometry(radius,10,8),material);handle.position.copy(mesh.localToWorld(point.center.clone()));handle.renderOrder=1000;handle.userData.vertexIndices=point.indices;handle.userData.localPosition=point.center.clone();handle.userData.pointKind=point.kind;group.add(handle);});
+    scene.add(group);vectorHandlesRef.current=group;
+    return()=>{scene.remove(group);group.traverse(child=>{if(child instanceof THREE.Mesh){child.geometry.dispose();(child.material as THREE.Material).dispose();}});if(vectorHandlesRef.current===group)vectorHandlesRef.current=null;};
+  },[showMeshVectorPoints,meshEditActive,selectedName,meshGeometryRevision]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -220,6 +257,12 @@ export default function App() {
         case 'cylinder': geometry = new THREE.CylinderGeometry(0.52, 0.52, 1.15, 40); break;
         case 'cone': geometry = new THREE.ConeGeometry(0.68, 1.3, 40); break;
         case 'torus': geometry = new THREE.TorusGeometry(0.52, 0.2, 18, 56); break;
+        case 'capsule': geometry = new THREE.CapsuleGeometry(0.42, 0.7, 8, 20); break;
+        case 'icosahedron': geometry = new THREE.IcosahedronGeometry(0.72, 1); break;
+        case 'octahedron': geometry = new THREE.OctahedronGeometry(0.78, 1); break;
+        case 'dodecahedron': geometry = new THREE.DodecahedronGeometry(0.72, 0); break;
+        case 'tetrahedron': geometry = new THREE.TetrahedronGeometry(0.85, 0); break;
+        case 'torusKnot': geometry = new THREE.TorusKnotGeometry(0.48, 0.16, 96, 12); break;
         case 'sun': {
           const parts: THREE.BufferGeometry[] = [new THREE.SphereGeometry(0.58, 32, 24)];
           for (let i = 0; i < 12; i++) {
@@ -305,11 +348,19 @@ export default function App() {
 
     let lastUv: THREE.Vector2 | undefined;
     let paintingMesh: THREE.Mesh | null = null;
+    let vectorPointDrag:{mesh:THREE.Mesh;handle:THREE.Mesh;indices:number[];base:THREE.Vector3[];localPosition:THREE.Vector3;startWorld:THREE.Vector3;plane:THREE.Plane}|null=null;
     const onPointerDown = (event: PointerEvent) => {
       if (event.button !== 0) return;
       const ray = raycast(event);
+      const pointHandles=vectorHandlesRef.current;
+      if(meshEditActive&&showMeshVectorPoints&&pointHandles){const pointHit=ray.intersectObjects(pointHandles.children,false)[0];if(pointHit?.object instanceof THREE.Mesh){const handle=pointHit.object;const mesh=selectedRef.current;if(mesh){const indices=handle.userData.vertexIndices as number[];const position=mesh.geometry.getAttribute('position');const localPosition=(handle.userData.localPosition as THREE.Vector3).clone();vectorPointDrag={mesh,handle,indices,base:indices.map(index=>new THREE.Vector3(position.getX(index),position.getY(index),position.getZ(index))),localPosition,startWorld:handle.position.clone(),plane:new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()),handle.position)};controls.enabled=false;try{renderer.domElement.setPointerCapture(event.pointerId);}catch{/* Pointer capture may be unavailable. */}event.preventDefault();return;}}}
       const hits = ray.intersectObjects(objectsRef.current, false);
       const hit = hits[0];
+      if (toolRef.current === 'polygon') {
+        const plane=new THREE.Plane(new THREE.Vector3(0,1,0),0);const point=new THREE.Vector3();
+        if(ray.ray.intersectPlane(plane,point)){polygonPointsRef.current.push(new THREE.Vector2(point.x,point.z));setPolygonPointCount(polygonPointsRef.current.length);setStatus(`Polygon point ${polygonPointsRef.current.length} added. Add at least 3 points, then Finish Polygon.`);}
+        return;
+      }
       if (toolRef.current === 'text') { const point = new THREE.Vector3(); const plane = new THREE.Plane(new THREE.Vector3(0,1,0),0); if(ray.ray.intersectPlane(plane,point)){ const style=textStyleRef.current; const value=textValueRef.current || 'Text'; const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=256;const ctx=canvas.getContext('2d');if(ctx){ctx.clearRect(0,0,1024,256);ctx.globalAlpha=style.opacity;ctx.fillStyle=style.color;ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=`${style.italic?'italic ':''}${style.bold?'700 ':'400 '}${style.fontSize}px ${style.fontFamily}`;ctx.fillText(value,512,128,960);if(style.underline)ctx.fillRect(80,190,864,5);}const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;const material=new THREE.MeshBasicMaterial({map:texture,transparent:true,side:THREE.DoubleSide,depthWrite:false});const width=Math.max(0.8,Math.min(4,value.length*0.16));const label=new THREE.Mesh(new THREE.PlaneGeometry(width,width*0.25),material);label.position.set(point.x,1.15,point.z);label.name='Text '+(objectsRef.current.filter(o=>o.userData.isText).length+1);label.userData.isText=true;label.userData.textCanvas=canvas;label.userData.textTexture=texture;label.userData.textValue=value;scene.add(label);objectsRef.current.push(label);selectedRef.current=label;setSelectedName(label.name);setIsTextSelected(true);setPosition({x:label.position.x,y:label.position.y,z:label.position.z});setObjectCount(objectsRef.current.length);setStatus('Created text object');}return; }
       if (toolRef.current === 'add') {
         const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -483,6 +534,19 @@ export default function App() {
       }
     };
     const onPointerMove = (event: PointerEvent) => {
+      if (vectorPointDrag) {
+        const ray=raycast(event);const hitPoint=new THREE.Vector3();
+        if(ray.ray.intersectPlane(vectorPointDrag.plane,hitPoint)){
+          const startLocal=vectorPointDrag.mesh.worldToLocal(vectorPointDrag.startWorld.clone());
+          const currentLocal=vectorPointDrag.mesh.worldToLocal(hitPoint.clone());
+          const delta=currentLocal.sub(startLocal);const position=vectorPointDrag.mesh.geometry.getAttribute('position');
+          vectorPointDrag.indices.forEach((index,offset)=>{const base=vectorPointDrag.base[offset];position.setXYZ(index,base.x+delta.x,base.y+delta.y,base.z+delta.z);});
+          position.needsUpdate=true;vectorPointDrag.mesh.geometry.computeVertexNormals();vectorPointDrag.mesh.geometry.computeBoundingBox();vectorPointDrag.mesh.geometry.computeBoundingSphere();
+          vectorPointDrag.handle.position.copy(vectorPointDrag.mesh.localToWorld(vectorPointDrag.localPosition.clone().add(delta)));
+          vectorPointDrag.handle.userData.localPosition=vectorPointDrag.localPosition.clone().add(delta);
+        }
+        return;
+      }
       if (!drawingRef.current || !paintingMesh) return;
       const ray = raycast(event);
       const hit = ray.intersectObject(paintingMesh, false)[0];
@@ -492,6 +556,7 @@ export default function App() {
       }
     };
     const endPaint = () => {
+      if(vectorPointDrag){vectorPointDrag=null;controls.enabled=true;setMeshGeometryRevision(value=>value+1);setStatus('Mesh vector point moved. Connected vertices updated.');return;}
       if (!drawingRef.current) return;
       drawingRef.current = false;
       paintingMesh = null;
@@ -539,7 +604,16 @@ export default function App() {
 
   const chooseTool = (next: ToolMode) => {
     setTool(next);
-    setStatus(next === 'add' ? 'Choose a point on the stage to place the selected shape' : next === 'brush' ? 'Paint directly on an object surface' : 'Select an object or apply the active color');
+    if(next!=='polygon'){polygonPointsRef.current=[];setPolygonPointCount(0);}
+    setStatus(next === 'add' ? 'Choose a point on the stage to place the selected shape' : next === 'brush' ? 'Paint directly on an object surface' : next==='polygon'?'Click the stage to add polygon corners. Finish with the button or Enter.':'Select an object or apply the active color');
+  };
+
+  const finishPolygon = () => {
+    const points=polygonPointsRef.current;const scene=sceneRef.current;
+    if(!scene||points.length<3){setStatus('A 3D polygon needs at least three points.');return;}
+    const shape2d=new THREE.Shape();shape2d.moveTo(points[0].x,-points[0].y);points.slice(1).forEach(point=>shape2d.lineTo(point.x,-point.y));shape2d.closePath();
+    const geometry=new THREE.ExtrudeGeometry(shape2d,{depth:0.72,bevelEnabled:false,curveSegments:1});geometry.rotateX(-Math.PI/2);geometry.computeVertexNormals();geometry.computeBoundingBox();geometry.computeBoundingSphere();
+    const material=new THREE.MeshStandardMaterial({color:colorRef.current,roughness:.48,metalness:.08});const mesh=new THREE.Mesh(geometry,material);mesh.name='Custom Polygon '+(objectsRef.current.length+1);mesh.position.y=.04;mesh.castShadow=true;mesh.receiveShadow=true;scene.add(mesh);objectsRef.current.push(mesh);selectedRef.current=mesh;setSelectedName(mesh.name);setIsTextSelected(false);const size=geometry.boundingBox?.getSize(new THREE.Vector3())||new THREE.Vector3(1,.72,1);setInspector({length:Number(size.x.toFixed(3)),breadth:Number(size.z.toFixed(3)),height:Number(size.y.toFixed(3)),opacity:1,color:colorRef.current});setObjectCount(objectsRef.current.length);polygonPointsRef.current=[];setPolygonPointCount(0);setTool('select');setStatus('Created custom extruded polygon.');
   };
 
   const mergeObjects = (targets?: THREE.Mesh[]) => {
@@ -675,9 +749,9 @@ export default function App() {
 
   const beginMeshEdit=()=>{const mesh=selectedRef.current;if(!mesh?.userData.isMergedMesh){setStatus('Select a Boolean Union result to edit its mesh');return;}if(meshEditBackupRef.current)return;const material=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();meshEditBackupRef.current={mesh,geometry:mesh.geometry.clone(),material};const ghost=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();(Array.isArray(ghost)?ghost:[ghost]).forEach(m=>{m.transparent=true;m.opacity=0.42;m.depthWrite=false;(m as THREE.Material & {wireframe?:boolean}).wireframe=true;});const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=ghost;mesh.userData.meshEditActive=true;mesh.userData.collisionEnabled=false;setMeshEditActive(true);setStatus('Mesh edit active. Collision flag paused; this viewport has no live physics simulation yet.');};
   const finishMeshEdit=(accept:boolean)=>{const backup=meshEditBackupRef.current;if(!backup)return;const mesh=backup.mesh;if(!accept){mesh.geometry.dispose();mesh.geometry=backup.geometry;}else{backup.geometry.dispose();mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();}const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=backup.material;mesh.userData.meshEditActive=false;mesh.userData.collisionEnabled=true;meshEditBackupRef.current=null;setMeshEditActive(false);setStatus(accept?'Mesh changes applied. Solid display restored.':'Mesh changes cancelled and original geometry restored.');};
-  const replaceEditedGeometry=(next:THREE.BufferGeometry)=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh||!meshEditActive){next.dispose();return;}mesh.geometry.dispose();mesh.geometry=next;mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();};
+  const replaceEditedGeometry=(next:THREE.BufferGeometry)=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh||!meshEditActive){next.dispose();return;}mesh.geometry.dispose();mesh.geometry=next;mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();setMeshGeometryRevision(value=>value+1);};
   const subdivideSelectedMesh=()=>{const mesh=meshEditBackupRef.current?.mesh;if(mesh){const count=mesh.geometry.getAttribute('position').count;if(count*4>250000){setStatus('Subdivision stopped to protect browser memory. Reduce mesh density first.');return;}replaceEditedGeometry(subdivideMeshGeometry(mesh.geometry));setStatus('Subdivide complete: each triangle split into four.');}};
-  const applyMeshScale=()=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh)return;mesh.geometry.applyMatrix4(new THREE.Matrix4().makeScale(mesh.scale.x,mesh.scale.y,mesh.scale.z));mesh.scale.set(1,1,1);mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();setStatus('Object scale applied to mesh vertices.');};
+  const applyMeshScale=()=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh)return;mesh.geometry.applyMatrix4(new THREE.Matrix4().makeScale(mesh.scale.x,mesh.scale.y,mesh.scale.z));mesh.scale.set(1,1,1);mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();setMeshGeometryRevision(value=>value+1);setStatus('Object scale applied to mesh vertices.');};
   const weldSelectedMesh=()=>{const mesh=meshEditBackupRef.current?.mesh;if(mesh){const next=BufferGeometryUtils.mergeVertices(mesh.geometry,0.0001);next.computeVertexNormals();replaceEditedGeometry(next);setStatus('Duplicate vertices welded.');}};
   const recalcMeshNormals=(flat:boolean)=>{const mesh=meshEditBackupRef.current?.mesh;if(mesh){const next=flat?mesh.geometry.toNonIndexed():BufferGeometryUtils.mergeVertices(mesh.geometry,0.0001);next.computeVertexNormals();replaceEditedGeometry(next);setStatus(flat?'Flat normals recalculated.':'Smooth normals recalculated.');}};
   const inflateMesh=(amount:number)=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh)return;const next=mesh.geometry.clone();next.computeVertexNormals();const p=next.getAttribute('position'),n=next.getAttribute('normal');for(let i=0;i<p.count;i++)p.setXYZ(i,p.getX(i)+n.getX(i)*amount,p.getY(i)+n.getY(i)*amount,p.getZ(i)+n.getZ(i)*amount);p.needsUpdate=true;next.computeVertexNormals();replaceEditedGeometry(next);setStatus(amount>0?'Inflated mesh along vertex normals.':'Deflated mesh along vertex normals.');};
@@ -1037,10 +1111,12 @@ export default function App() {
           <div className="panel-divider" />
           <div className="panel-heading">TEXT STUDIO</div><textarea className="text-input" value={textValue} onChange={e=>{setTextValue(e.target.value);textValueRef.current=e.target.value;if(selectedRef.current?.userData.isText){selectedRef.current.userData.textValue=e.target.value;updateTextStyle({});}}} aria-label="Text content"/><label className="control-label">Font family<select value={textStyle.fontFamily} onChange={e=>updateTextStyle({fontFamily:e.target.value})}><option>Arial</option><option>Georgia</option><option>Verdana</option><option>Courier New</option><option>Impact</option><option>Times New Roman</option></select></label><label className="control-label">Font size<input type="range" min="24" max="160" value={textStyle.fontSize} onChange={e=>updateTextStyle({fontSize:Number(e.target.value)})}/></label><div className="text-style-row"><button className="paint-mode" onClick={()=>updateTextStyle({bold:!textStyle.bold})}>B</button><button className="paint-mode" onClick={()=>updateTextStyle({italic:!textStyle.italic})}><i>I</i></button><button className="paint-mode" onClick={()=>updateTextStyle({underline:!textStyle.underline})}><u>U</u></button></div><label className="control-label">Text color<input type="color" value={textStyle.color} onChange={e=>updateTextStyle({color:e.target.value})}/></label><label className="control-label">Text opacity<input type="range" min="0.05" max="1" step="0.05" value={textStyle.opacity} onChange={e=>updateTextStyle({opacity:Number(e.target.value)})}/></label><button className="model-action" onClick={()=>{applyTextRef.current=true;setApplyTextMode(true);chooseTool('select');setStatus('Click a target mesh to apply text');}}>Apply on Object</button>
           <div className="panel-divider" />
-          <div className="panel-heading">PRIMITIVES <span>02</span></div>
-          <div className="shape-grid">
-            {SHAPES.map((item) => <button key={item.id} className={'shape-button ' + (shape === item.id ? 'chosen' : '')} onClick={() => { setShape(item.id); shapeRef.current = item.id; chooseTool('add'); }}><strong>{item.icon}</strong><span>{item.label}</span></button>)}
-          </div>
+          <div className="shape-section-head"><button className="panel-heading shape-section-toggle" aria-expanded={showShapePalette} onClick={()=>setShowShapePalette(value=>!value)}>SHAPES & PRIMITIVES <span>12 {showShapePalette?'⌃':'⌄'}</span></button></div>
+          {showShapePalette && <div className="shape-palette"><div className="shape-grid">
+            {SHAPES.map((item) => <button key={item.id} title={item.label} className={'shape-button ' + (shape === item.id ? 'chosen' : '')} onClick={() => { setShape(item.id); shapeRef.current = item.id; chooseTool('add'); }}><strong>{item.icon}</strong><span>{item.label}</span></button>)}
+          </div></div>}
+          <button className={'model-action polygon-tool '+(tool==='polygon'?'polygon-active':'')} onClick={()=>chooseTool('polygon')}>⬠ Create custom polygon</button>
+          {tool==='polygon' && <div className="polygon-builder"><span>{polygonPointCount} points placed · minimum 3</span><button className="model-action" disabled={polygonPointCount<3} onClick={finishPolygon}>Finish Polygon</button><button className="paint-mode" onClick={()=>{polygonPointsRef.current=[];setPolygonPointCount(0);chooseTool('select');}}>Cancel polygon</button></div>}
           <div className="panel-divider" />
           <div className="panel-heading">PAINT & DRAW <span>03</span></div>
           <div className="paint-tool-row"><button className={!eraser ? 'paint-mode active' : 'paint-mode'} onClick={() => { setEraser(false); eraserRef.current = false; chooseTool('brush'); }}>✎ Brush</button><button className={eraser ? 'paint-mode active' : 'paint-mode'} onClick={() => { setEraser(true); eraserRef.current = true; chooseTool('brush'); }}>⌫ Eraser</button></div>
@@ -1059,6 +1135,7 @@ export default function App() {
           <div className="viewport-wrap" ref={hostRef} style={{ backgroundImage: showGrid ? undefined : 'none' }}><input ref={sceneFileInputRef} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void loadSceneFile(file); event.target.value = ''; }} />
             {!showGrid && <div className="grid-off" />}
             {tool === 'add' && <div className="viewport-tip">＋ Click the stage to place a {shape}</div>}
+            {tool === 'polygon' && <div className="viewport-tip">⬠ Click to add polygon corners · {polygonPointCount} points · Finish in Shapes</div>}
             {tool === 'brush' && <div className="viewport-tip">✎ Drag on an object to paint</div>}{tool === 'text' && <div className="viewport-tip">T Click the stage to place text</div>}
              {selectedRef.current && <div ref={inspectorElementRef} className="floating-inspector" onPointerDown={event => event.stopPropagation()}>
                <div className="floating-inspector-head"><strong>{selectedName}</strong><span>{selectedRef.current.userData.locked ? 'LOCKED' : 'OBJECT'}</span></div><div className="floating-object-actions"><button onClick={duplicateSelected}>Duplicate</button><button onClick={toggleSelectedLock}>{selectedRef.current.userData.locked ? 'Unlock' : 'Lock'}</button><button className="danger-action" onClick={deleteSelected}>Delete</button></div>
@@ -1075,7 +1152,7 @@ export default function App() {
         </section>
 
         <aside className={"right-panel " + (mobileInspectorOpen ? "inspector-open" : "")}>
-          {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select the merged result or one of its source parts'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
+          {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select the merged result or one of its source parts'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><label className="mesh-vector-toggle"><input type="checkbox" checked={showMeshVectorPoints} onChange={event=>setShowMeshVectorPoints(event.target.checked)}/> <span><b>Mesh Vector Points</b><small>Show draggable corners, edge midpoints and face points</small></span></label><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
           <div className="panel-heading">SCENE OUTLINER <span>{objectCount}</span></div>
           <div className="outliner-row"><span>▾</span><span className="collection-icon">▰</span><b>Scene Collection</b></div>
           <div className="outliner-row nested"><span>◉</span><span className="object-icon">▱</span><span>Stage</span></div>
