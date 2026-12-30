@@ -31,7 +31,8 @@ export function selectAll<T extends THREE.Object3D>(
   currentActive?: T | null,
   onlyVisible = true,
 ): SelectionState<T> {
-  const selectable = onlyVisible ? allObjects.filter((obj) => obj.visible) : [...allObjects];
+  const unique = [...new Set(allObjects)];
+  const selectable = onlyVisible ? unique.filter(isEffectivelyVisible) : unique;
   const active =
     currentActive && selectable.includes(currentActive)
       ? currentActive
@@ -49,8 +50,8 @@ export function invertSelection<T extends THREE.Object3D>(
   onlyVisible = true,
 ): SelectionState<T> {
   const currentSet = new Set(current.items);
-  const nextItems = allObjects.filter(
-    (obj) => (!onlyVisible || obj.visible) && !currentSet.has(obj),
+  const nextItems = [...new Set(allObjects)].filter(
+    (obj) => (!onlyVisible || isEffectivelyVisible(obj)) && !currentSet.has(obj),
   );
   return {
     items: nextItems,
