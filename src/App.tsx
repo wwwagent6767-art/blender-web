@@ -802,12 +802,14 @@ export default function App() {
       setStatus('Select the Boolean Union object itself before duplicating.');
       return;
     }
-    const duplicate = source.clone();
-    duplicate.geometry = source.geometry.clone();
-    duplicate.material = Array.isArray(source.material)
+    const duplicateMaterial = Array.isArray(source.material)
       ? source.material.map(material => material.clone())
       : source.material.clone();
+    const duplicate = new THREE.Mesh(source.geometry.clone(), duplicateMaterial);
     duplicate.position.copy(source.position);
+    duplicate.quaternion.copy(source.quaternion);
+    duplicate.scale.copy(source.scale);
+    duplicate.rotation.order = source.rotation.order;
     duplicate.position.x += Math.max(0.75, source.geometry.boundingBox?.getSize(new THREE.Vector3()).x ?? 1);
     duplicate.name = source.name + ' copy';
     duplicate.userData = { ...source.userData };
