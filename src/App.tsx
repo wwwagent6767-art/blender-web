@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
+import { SkeletonManager } from './animation/SkeletonManager';
+import { bindGeometryToHumanoid, createHumanoidBoneDescriptor } from './animation/AnatomicalRig';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ADDITION, Brush, Evaluator } from 'three-bvh-csg';
 import {
@@ -450,6 +452,63 @@ export default function App() {
     syncSelectionVisuals();
     if (statusMessage) setStatus(statusMessage);
   }, [syncInspectorFromActive, syncSelectionVisuals]);
+  const regenerateAnatomicalRig = useCallback(() => {
+    const source = selectedRef.current;
+    if (!source || source.userData.isText) { setStatus('Select a solid mesh before generating an anatomical rig.'); return; }
+    try {
+      source.geometry.computeBoundingBox();
+      const bounds = source.geometry.boundingBox?.clone();
+      if (!bounds || bounds.isEmpty()) throw new Error('The selected mesh has no usable geometry bounds.');
+      const manager = new SkeletonManager();
+      const rig = manager.buildSkeletonFromHierarchy('humanoid-' + source.uuid, createHumanoidBoneDescriptor(bounds));
+      const bound = bindGeometryToHumanoid(source.geometry, rig);
+      const validation = manager.validateSkinningAttributes(bound.geometry, rig.bones.length);
+      if (!validation.valid || validation.unnormalizedVertices > 0) { bound.geometry.dispose(); manager.dispose(); throw new Error('Generated skin weights failed validation.'); }
+      const skinned = new THREE.SkinnedMesh(bound.geometry, source.material);
+      skinned.name = source.name;
+      skinned.position.copy(source.position); skinned.quaternion.copy(source.quaternion); skinned.scale.copy(source.scale);
+      skinned.castShadow = source.castShadow; skinned.receiveShadow = source.receiveShadow; skinned.visible = source.visible;
+      skinned.userData = { ...source.userData, anatomicalRig: { type: 'humanoid', boneNames: rig.bones.map(bone => bone.name), generatedAt: Date.now() } };
+      skinned.add(rig.rootBone); skinned.bind(rig.skeleton);
+      const parent = source.parent ?? sceneRef.current;
+      if (!parent) throw new Error('The selected mesh is not attached to a scene.');
+      parent.add(skinned);
+      for (const child of [...source.children]) skinned.add(child);
+      parent.remove(source);
+      objectsRef.current = objectsRef.current.map(mesh => mesh === source ? skinned : mesh);
+      applySelection(selectSingle(skinned), 'Generated anatomical humanoid rig: ' + rig.bones.length + ' bones, ' + validation.vertexCount + ' weighted vertices.');
+    } catch (error) { setStatus(error instanceof Error ? error.message : 'Anatomical rig generation failed.'); }
+  }, [applySelection]);
+
+  const applyReferenceImageToSelectedSurface = useCallback(() => {
+    const mesh = selectedRef.current; const reference = referenceImage; const hit = lastSurfaceHit;
+    if (!mesh || ! reference || !hit || hit.objectId !== mesh.uuid || !hit.localNormal) { setStatus('Select the target mesh and click its surface before applying the reference image.'); return; }
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const crop = rigFitResult?.referenceCrop ?? { u0: 0, v0: 0, u1: 1, v1: 1 };
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * (crop.u1 - crop.u0)));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * (crop.v1 - crop.v0)));
+        const context = canvas.getContext('2d'); if (!context) throw new Error('Reference texture canvas is unavailable.');
+        context.drawImage(image, image.naturalWidth * crop.u0, image.naturalHeight * crop.v0, image.naturalWidth * (crop.u1 - crop.u0), image.naturalHeight * (crop.v1 - crop.v0), 0, 0, canvas.width, canvas.height);
+        const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace; texture.anisotropy = rendererRef.current?.capabilities.getMaxAnisotropy() ?? 1;
+        const material = new THREE.MeshStandardMaterial({ map: texture, transparent: true, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -4, depthWrite: false });
+        const localPoint = new THREE.Vector3(...hit.localPosition); const localNormal = new THREE.Vector3(...hit.localNormal).normalize();
+        const orientation = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), localNormal));
+        const bounds = mesh.geometry.boundingBox?.clone() ?? new THREE.Box3().setFromBufferAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute);
+        const extent = bounds.getSize(new THREE.Vector3()); const span = Math.max(extent.x, extent.y, extent.z, 0.1) * 0.72;
+        const aspect = Math.max(0.1, image.naturalWidth / Math.max(1, image.naturalHeight));
+        const decalGeometry = new DecalGeometry(mesh, localPoint, orientation, new THREE.Vector3(span, span / aspect, Math.max(span, span / aspect) * 0.22));
+        const old = mesh.getObjectByName('__reference_image_decal');
+        if (old) { mesh.remove(old); old.traverse(node => { if (node instanceof THREE.Mesh) { node.geometry.dispose(); const materials = Array.isArray(node.material) ? node.material : [node.material]; materials.forEach(item => item.dispose()); } }); }
+        const decal = new THREE.Mesh(decalGeometry, material); decal.name = '__reference_image_decal'; decal.renderOrder = 20; mesh.add(decal);
+        mesh.userData.referenceImageApplied = true; mesh.userData.referenceImageName = reference.name;
+        setStatus('Reference image applied to selected surface: ' + reference.name);
+      } catch (error) { setStatus(error instanceof Error ? error.message : 'Reference image application failed.'); }
+    };
+    image.onerror = () => setStatus('Could not decode the selected reference image.'); image.src = reference.dataUrl;
+  }, [referenceImage, lastSurfaceHit, rigFitResult]);
   useEffect(() => { toolRef.current = tool; }, [tool]);
   useEffect(() => { shapeRef.current = shape; }, [shape]);
   useEffect(() => { colorRef.current = color; }, [color]);
@@ -3074,9 +3133,15 @@ export default function App() {
                </div>}
                {referenceImage && <div className="reference-apply-prompt">
                  <strong>Reference image available</strong>
-                 <span>Would you like to apply your reference image to this object?</span>
-                 <div><button onClick={() => setStatus('Reference image is ready. Whole-object and surface mapping will be added in the next implementation stage.')}>Yes</button><button onClick={() => setStatus('Reference image application skipped')}>No</button></div>
-                 <small>Image mapping is not active yet. The surface tracker is recording the clicked region for the next stage.</small>
+                 <span>Apply the reference to the last clicked surface on the selected mesh?</span>
+                 <div><button onClick={applyReferenceImageToSelectedSurface} disabled={!lastSurfaceHit || !selectedRef.current}>Apply image</button><button onClick={() => setStatus('Reference image application skipped')}>No</button></div>
+                 <small>The image is projected as a surface decal. The calculated crop is used when a shape mismatch is detected.</small>
+               </div>}
+               {selectedName !== 'Nothing selected' && !isTextSelected && <div className="reference-apply-prompt">
+                 <strong>ANATOMICAL RIG GENERATION</strong>
+                 <span>Generate a symmetric humanoid skeleton with automatic four-influence skin weights for the selected mesh.</span>
+                 <div><button onClick={regenerateAnatomicalRig}>Regenerate anatomical rig</button></div>
+                 <small>Best suited to humanoid meshes. This creates a structural humanoid rig, not automatic species recognition or production-quality weight painting.</small>
                </div>}
                <div className="floating-object-actions">
                  <button onClick={duplicateSelected} title="Duplicate (Shift+D)">Duplicate</button>
