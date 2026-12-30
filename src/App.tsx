@@ -78,12 +78,14 @@ export default function App() {
   const [eraser, setEraser] = useState(false);
   const [selectedName, setSelectedName] = useState('Nothing selected');
   const [inspector, setInspector] = useState({ length: 1.15, breadth: 1.15, height: 1.15, opacity: 1, color: '#6587ff' });
+  const [dimensionDrafts, setDimensionDrafts] = useState({ length: '1.150', breadth: '1.150', height: '1.150' });
   const [objectCount, setObjectCount] = useState(0);
   const [showGrid, setShowGrid] = useState(true);
   const [showOutliner, setShowOutliner] = useState(true);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [status, setStatus] = useState('Ready');
 
+  useEffect(() => { setDimensionDrafts({ length: inspector.length.toFixed(3), breadth: inspector.breadth.toFixed(3), height: inspector.height.toFixed(3) }); }, [inspector.length, inspector.breadth, inspector.height]);
   useEffect(() => { toolRef.current = tool; }, [tool]);
   useEffect(() => { shapeRef.current = shape; }, [shape]);
   useEffect(() => { colorRef.current = color; }, [color]);
@@ -708,9 +710,9 @@ export default function App() {
              {selectedRef.current && <div className="floating-inspector" onPointerDown={event => event.stopPropagation()}>
                <div className="floating-inspector-head"><strong>{selectedName}</strong><span>OBJECT</span></div>
                <div className="floating-inspector-grid">
-                 <label>X · Length<input type="number" min="0.001" step="any" value={inspector.length} onChange={event => { const value = event.target.value; if (value !== '' && Number.isFinite(Number(value)) && Number(value) > 0) updateSelectedDimension('x', Number(value)); }} /></label>
-                 <label>Z · Breadth<input type="number" min="0.001" step="any" value={inspector.breadth} onChange={event => { const value = event.target.value; if (value !== '' && Number.isFinite(Number(value)) && Number(value) > 0) updateSelectedDimension('z', Number(value)); }} /></label>
-                 <label>Y · Height<input type="number" min="0.001" step="any" value={inspector.height} onChange={event => { const value = event.target.value; if (value !== '' && Number.isFinite(Number(value)) && Number(value) > 0) updateSelectedDimension('y', Number(value)); }} /></label>
+                 <label>X · Length<input type="number" min="0.001" step="any" value={dimensionDrafts.length} onChange={event => setDimensionDrafts(current => ({ ...current, length: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.length); if (dimensionDrafts.length.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('x', value); else setDimensionDrafts(current => ({ ...current, length: inspector.length.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
+                 <label>Z · Breadth<input type="number" min="0.001" step="any" value={dimensionDrafts.breadth} onChange={event => setDimensionDrafts(current => ({ ...current, breadth: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.breadth); if (dimensionDrafts.breadth.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('z', value); else setDimensionDrafts(current => ({ ...current, breadth: inspector.breadth.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
+                 <label>Y · Height<input type="number" min="0.001" step="any" value={dimensionDrafts.height} onChange={event => setDimensionDrafts(current => ({ ...current, height: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.height); if (dimensionDrafts.height.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('y', value); else setDimensionDrafts(current => ({ ...current, height: inspector.height.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
                </div>
                <label className="floating-opacity"><span>Opacity <b>{Math.round(inspector.opacity*100)}%</b></span><input type="range" min="0" max="1" step="0.01" value={inspector.opacity} onChange={event=>updateSelectedMaterial({opacity:Number(event.target.value)})}/></label>
                <label className="floating-color"><span>Color</span><input type="color" value={inspector.color} onChange={event=>updateSelectedMaterial({color:event.target.value})}/></label>
