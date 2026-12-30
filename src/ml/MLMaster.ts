@@ -94,8 +94,8 @@ function normalizeContext(context: RiggingContext): number[] {
     clamp((context.meshComplexity ?? 0) / 100000, 0, 1),
     context.isMirrored ? 1 : 0,
     context.hasExistingRig ? 1 : 0,
-    clamp((context.referenceAspectRatio ?? 1) / 4, 0, 1),
-    clamp((context.rigAspectRatio ?? 1) / 4, 0, 1),
+    clamp((context.referenceAspectRatio ?? 0) / 4, 0, 1),
+    clamp((context.rigAspectRatio ?? 0) / 4, 0, 1),
     context.shapeMismatch ? 1 : 0,
   ];
 }
