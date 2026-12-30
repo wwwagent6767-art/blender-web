@@ -743,9 +743,12 @@ export default function App() {
     const camera = cameraRef.current;
     const controls = controlsRef.current;
     if (!camera || !controls) return;
+    camera.up.set(0, 1, 0);
     camera.position.set(8, 7, 9);
     controls.target.set(0, 0.5, 0);
+    camera.lookAt(controls.target);
     controls.update();
+    setCameraView('perspective');
   };
   const focusSelected = () => {
     const camera = cameraRef.current;
@@ -1046,7 +1049,7 @@ export default function App() {
         </aside>
 
         <section className="stage-area">
-          <div className="stage-toolbar"><div><span className="stage-dot" /> <b>3D STAGE</b><span className="stage-sub">Perspective</span></div><div className="stage-controls"><button className={cameraView === 'perspective' ? 'control-active' : ''} onClick={() => setCameraPreset('perspective')}>Persp</button><button className={cameraView === 'top' ? 'control-active' : ''} onClick={() => setCameraPreset('top')}>Top</button><button className={cameraView === 'front' ? 'control-active' : ''} onClick={() => setCameraPreset('front')}>Front</button><button className={cameraView === 'right' ? 'control-active' : ''} onClick={() => setCameraPreset('right')}>Right</button><button onClick={() => setShowGrid((v) => !v)} className={showGrid ? 'control-active' : ''}>▦ Grid</button><label className="mesh-toggle"><input type="checkbox" checked={showMesh} onChange={e=>setShowMesh(e.target.checked)}/> View Mesh</label><button onClick={resetView}>⌖ Focus</button><span className="stage-divider" /><span>XYZ</span></div></div>
+          <div className="stage-toolbar"><div><span className="stage-dot" /> <b>3D STAGE</b><span className="stage-sub">{cameraView === 'perspective' ? 'Perspective' : cameraView[0].toUpperCase() + cameraView.slice(1) + ' view'}</span></div><div className="stage-controls"><button className={cameraView === 'perspective' ? 'control-active' : ''} onClick={() => setCameraPreset('perspective')}>Persp</button><button className={cameraView === 'top' ? 'control-active' : ''} onClick={() => setCameraPreset('top')}>Top</button><button className={cameraView === 'front' ? 'control-active' : ''} onClick={() => setCameraPreset('front')}>Front</button><button className={cameraView === 'right' ? 'control-active' : ''} onClick={() => setCameraPreset('right')}>Right</button><button onClick={() => setShowGrid((v) => !v)} className={showGrid ? 'control-active' : ''}>▦ Grid</button><label className="mesh-toggle"><input type="checkbox" checked={showMesh} onChange={e=>setShowMesh(e.target.checked)}/> View Mesh</label><button onClick={resetView}>⌖ Focus</button><span className="stage-divider" /><span>XYZ</span></div></div>
           <div className="viewport-wrap" ref={hostRef} style={{ backgroundImage: showGrid ? undefined : 'none' }}><input ref={sceneFileInputRef} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void loadSceneFile(file); event.target.value = ''; }} />
             {!showGrid && <div className="grid-off" />}
             {tool === 'add' && <div className="viewport-tip">＋ Click the stage to place a {shape}</div>}
