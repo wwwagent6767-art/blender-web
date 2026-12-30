@@ -282,6 +282,21 @@ export default function App() {
     }
   }, [getAdaptiveRiggingContext, refreshAdaptiveSuggestions]);
 
+  const submitDefaultSystemFeedback = useCallback(async (accepted: boolean, contextOverrides: Partial<RiggingContext>) => {
+    setMlBusy(true);
+    try {
+      const context = getAdaptiveRiggingContext(contextOverrides);
+      await Promise.all([
+        adaptiveRiggingAssistant.recordDefaultSystemFeedback(accepted, context),
+        adaptiveRiggingAssistant.recordFeedback('default-machine-system', accepted, context),
+      ]);
+      await refreshAdaptiveSuggestions();
+    } catch (error) {
+      setMlMessage('Could not save default-system feedback: ' + String(error));
+      setMlBusy(false);
+    }
+  }, [getAdaptiveRiggingContext, refreshAdaptiveSuggestions]);
+
   const trainAdaptiveModel = useCallback(async () => {
     setMlBusy(true);
     try {
@@ -3055,7 +3070,7 @@ export default function App() {
                  <span>{referenceAnalysis.rig.template.replace('-', ' ')} · {referenceAnalysis.rig.scope} scope</span>
                  <span>{referenceAnalysis.width} × {referenceAnalysis.height}px · {referenceAnalysis.rig.nodes.length} detailed reference nodes</span>
                  <small>{referenceAnalysis.warnings[0]}</small>
-                 {referenceMatch && <div className="reference-match-result"><b>Surface match: {referenceMatch.matchedSide.toUpperCase()}</b><span>{referenceMatch.decision} · {Math.round(referenceMatch.confidence * 100)}% heuristic confidence</span><small>{referenceMatch.reason}</small></div>}{rigFitResult?.shapeMismatch && <div className="reference-match-result"><b>Shape mismatch · default feedback: NOT USEFUL</b><span>Rig proportions preserved · crop region calculated</span><small>The reference cannot force the existing rig to change shape. Texture application is a separate step and is not active in this build.</small><div className="mesh-action-row"><button className="paint-mode" onClick={() => void submitAdaptiveFeedback('default-rigging-system', false, { referenceAspectRatio: referenceAnalysis.aspect, rigAspectRatio: rigFitResult.surfaceBounds.width / Math.max(1e-4, rigFitResult.surfaceBounds.height), shapeMismatch: true })}>Not useful · default</button><button className="paint-mode" onClick={() => void submitAdaptiveFeedback('default-rigging-system', true, { referenceAspectRatio: referenceAnalysis.aspect, rigAspectRatio: rigFitResult.surfaceBounds.width / Math.max(1e-4, rigFitResult.surfaceBounds.height), shapeMismatch: true })}>Useful</button></div></div>}{surfaceRig && <div className="reference-match-result"><b>Surface Rig: {surfaceRig.nodes.length} nodes</b><span>Face {surfaceRig.sourceFaceIndex ?? 'N/A'} · {surfaceRig.side}</span>{rigFitResult && <><span>Fitted patch: {(rigFitResult.scale.u * 100).toFixed(1)}% × {(rigFitResult.scale.v * 100).toFixed(1)}% of surface</span><small>{rigFitResult.reason}</small></>}</div>}
+                 {referenceMatch && <div className="reference-match-result"><b>Surface match: {referenceMatch.matchedSide.toUpperCase()}</b><span>{referenceMatch.decision} · {Math.round(referenceMatch.confidence * 100)}% heuristic confidence</span><small>{referenceMatch.reason}</small></div>}{rigFitResult?.shapeMismatch && <div className="reference-match-result"><b>Shape mismatch · default feedback: NOT USEFUL</b><span>Rig proportions preserved · crop region calculated</span><small>The reference cannot force the existing rig to change shape. Texture application is a separate step and is not active in this build.</small><div className="mesh-action-row"><button className="paint-mode" onClick={() => void submitDefaultSystemFeedback(false, { referenceAspectRatio: referenceAnalysis.aspect, rigAspectRatio: rigFitResult.surfaceBounds.width / Math.max(1e-4, rigFitResult.surfaceBounds.height), shapeMismatch: true })}>Not useful · default</button><button className="paint-mode" onClick={() => void submitDefaultSystemFeedback(true, { referenceAspectRatio: referenceAnalysis.aspect, rigAspectRatio: rigFitResult.surfaceBounds.width / Math.max(1e-4, rigFitResult.surfaceBounds.height), shapeMismatch: true })}>Useful</button></div></div>}{surfaceRig && <div className="reference-match-result"><b>Surface Rig: {surfaceRig.nodes.length} nodes</b><span>Face {surfaceRig.sourceFaceIndex ?? 'N/A'} · {surfaceRig.side}</span>{rigFitResult && <><span>Fitted patch: {(rigFitResult.scale.u * 100).toFixed(1)}% × {(rigFitResult.scale.v * 100).toFixed(1)}% of surface</span><small>{rigFitResult.reason}</small></>}</div>}
                </div>}
                {referenceImage && <div className="reference-apply-prompt">
                  <strong>Reference image available</strong>
