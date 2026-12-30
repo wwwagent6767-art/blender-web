@@ -646,7 +646,6 @@ export default function App() {
     const height=Math.max(.1,Math.min(50,customHeight));
     let geometry:THREE.BufferGeometry;
     let typeLabel='Prism';
-    const polygonPrism=['prism','triangularPrism','hexagonalPrism'].includes(customShapeType);
     const polygonPyramid=['pyramid','pentagonalPyramid','octagonalPyramid'].includes(customShapeType);
     if(customShapeType==='bipyramid'){
       const upper=new THREE.ConeGeometry(1,.5,sides,1);
@@ -682,7 +681,7 @@ export default function App() {
       typeLabel='Hollow Prism';
     }else{
       const topRadius=(customShapeType==='pyramid'||customShapeType==='cone'||polygonPyramid)?0:
-        (customShapeType==='frustum'||customShapeType==='truncatedCone')?.58:1;
+        (customShapeType==='frustum'||customShapeType==='truncatedCone') ? .58 : 1;
       geometry=new THREE.CylinderGeometry(topRadius,1,1,sides,1,false);
       typeLabel=customShapeType==='pyramid'?'Pyramid':
         customShapeType==='frustum'?'Frustum':
@@ -1249,8 +1248,9 @@ export default function App() {
               <optgroup label="Round solids"><option value="cylinder">Cylinder</option><option value="cone">Cone</option><option value="truncatedCone">Truncated Cone</option><option value="dome">Dome</option></optgroup>
               <optgroup label="Polygon solids"><option value="triangularPrism">Triangular Prism</option><option value="hexagonalPrism">Hexagonal Prism</option><option value="pentagonalPyramid">Pentagonal Pyramid</option><option value="octagonalPyramid">Octagonal Pyramid</option><option value="bipyramid">Bipyramid</option><option value="hollowPrism">Hollow Prism</option></optgroup>
             </select></label>
-            <div className="custom-side-control"><label className="control-label">{customShapeType==='bipyramid'||customShapeType==='dome'?'Radial triangle segments':'Number of sides'} <strong>{customSides}</strong></label><input type="range" min="3" max="32" step="1" value={customSides} onChange={event=>setCustomSides(Number(event.target.value))}/><div className="custom-side-scale"><span>3 · Low detail</span><span>32 · High detail</span></div></div>
-            <div className="custom-face-count"><span>Estimated surface faces</span><strong>{customShapeType==='bipyramid'?customSides*2:customShapeType==='dome'?customSides*Math.max(2,Math.ceil(customSides/2)):['pyramid','cone','pentagonalPyramid','octagonalPyramid'].includes(customShapeType)?customSides+1:customShapeType==='hollowPrism'?customSides*4:customSides+2}</strong><small>Triangle count is calculated from the generated mesh</small></div>
+            <div className="custom-side-control"><label className="control-label">{customShapeType==='bipyramid'||customShapeType==='dome'?'Triangle segments':'Number of sides'} <strong>{customSides}</strong></label><input type="range" min="3" max="32" step="1" value={customSides} onChange={event=>setCustomSides(Number(event.target.value))}/><div className="custom-side-scale"><span>3 · Low detail</span><span>32 · High detail</span></div></div>
+            <div className="custom-face-count"><span>Estimated surface faces</span><strong>{customShapeType==='bipyramid'?customSides*2:customShapeType==='dome'?customSides*Math.max(2,Math.ceil(customSides/2)):['pyramid','cone','pentagonalPyramid','octagonalPyramid'].includes(customShapeType)?customSides+1:customShapeType==='hollowPrism'?customSides*4:customSides+2}</strong><small>Surface count changes with the selected solid</small></div>
+            <div className="custom-triangle-count"><span>Estimated mesh triangles</span><strong>{customShapeType==='dome'?customSides*Math.max(4,Math.ceil(customSides/2))*2:customShapeType==='bipyramid'?customSides*2:['pyramid','cone','pentagonalPyramid','octagonalPyramid'].includes(customShapeType)?customSides*2:customShapeType==='hollowPrism'?customSides*8:customSides*4}</strong></div>
             <div className="custom-dimension-grid">
               <label>Length<input type="number" min="0.1" max="50" step="0.1" value={customLength} onChange={event=>setCustomLength(Number(event.target.value))}/></label>
               <label>Breadth<input type="number" min="0.1" max="50" step="0.1" value={customBreadth} onChange={event=>setCustomBreadth(Number(event.target.value))}/></label>
