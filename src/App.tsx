@@ -68,6 +68,7 @@ import { addConstraint, evaluateConstraints, getConstraints, removeConstraint, t
 import { addMembersToCollection, createCollection, createGroupForObjects, reassignChildrenBeforeDelete, removeMembersFromCollection, reorderObjectInList, setParentKeepWorld, sortObjectsAsHierarchyTree, ungroupObjects, unparentKeepWorld } from './editor/hierarchy';
 import { addModifier, applyModifier, getModifiers, moveModifier, removeModifier, toggleModifier, updateModifierParams } from './editor/modifiers';
 import { setOriginToCenterOfMass, setOriginToCursor, setOriginToGeometry } from './editor/originOps';
+import { SurfaceInteractionTracker, type SurfaceHitRecord } from './editor/surfaceTracker';
 
 type ShapeKind = 'rectangle' | 'square' | 'circle' | 'ellipse' | 'triangle' | 'rightTriangle' | 'diamond' | 'pentagon' | 'hexagon' | 'octagon' | 'star' | 'arrow' | 'box' | 'sphere' | 'cylinder' | 'cone' | 'triangularPrism' | 'squarePyramid' | 'tetrahedron' | 'octahedron' | 'dodecahedron' | 'capsule';
 type ToolMode = 'select' | 'move' | 'rotate' | 'scale' | 'boxSelect' | 'circleSelect' | 'add' | 'brush' | 'text' | 'polygon';
@@ -115,6 +116,8 @@ function subdivideMeshGeometry(source: THREE.BufferGeometry): THREE.BufferGeomet
 export default function App() {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const sceneFileInputRef = useRef<HTMLInputElement | null>(null);
+  const referenceImageInputRef = useRef<HTMLInputElement | null>(null);
+  const surfaceTrackerRef = useRef(new SurfaceInteractionTracker(256));
   const inspectorElementRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -181,6 +184,8 @@ export default function App() {
   const [inspector, setInspector] = useState({ length: 1.15, breadth: 1.15, height: 1.15, opacity: 1, color: '#6587ff' });
   const [dimensionDrafts, setDimensionDrafts] = useState({ length: '1.150', breadth: '1.150', height: '1.150' });
   const [objectCount, setObjectCount] = useState(0);
+  const [referenceImage, setReferenceImage] = useState<{ name: string; dataUrl: string } | null>(null);
+  const [lastSurfaceHit, setLastSurfaceHit] = useState<SurfaceHitRecord | null>(null);
   const [showGrid, setShowGrid] = useState(true);
   const [cameraView, setCameraView] = useState<'perspective' | 'top' | 'front' | 'right'>('perspective');
   const [showOutliner, setShowOutliner] = useState(true);
@@ -1026,6 +1031,8 @@ export default function App() {
       }
       if (hit?.object instanceof THREE.Mesh) {
         const mesh = hit.object;
+        const surfaceRecord = surfaceTrackerRef.current.record(hit, camera);
+        if (surfaceRecord) setLastSurfaceHit(surfaceRecord);
         if(mergeQueueRef.current.length&&!mesh.userData.isText&&!mergeQueueRef.current.includes(mesh)){pendingMergeRef.current=mesh;setMergePrompt({first:mergeQueueRef.current.map(m=>m.name).join(', '),second:mesh.name});}
         if (event.shiftKey) {
           const next = toggleSelection(selectionRef.current, mesh);
@@ -2821,6 +2828,11 @@ export default function App() {
             </div>
           </div>
           <div className="viewport-wrap" ref={hostRef} style={{ backgroundImage: showGrid ? undefined : 'none' }}><input ref={sceneFileInputRef} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void loadSceneFile(file); event.target.value = ''; }} />
+            <input ref={referenceImageInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={event => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 15 * 1024 * 1024) { setStatus('Reference image must be 15 MB or smaller'); event.target.value = ''; return; } const reader = new FileReader(); reader.onload = () => { if (typeof reader.result === 'string') { setReferenceImage({ name: file.name, dataUrl: reader.result }); setStatus('Reference image added. Select an object to inspect its clicked surface.'); } }; reader.onerror = () => setStatus('Could not read reference image'); reader.readAsDataURL(file); event.target.value = ''; }} />
+            <div className="reference-image-widget" onPointerDown={event => event.stopPropagation()}>
+              <button className="reference-image-add" onClick={() => referenceImageInputRef.current?.click()}><span className="reference-image-plus">＋</span><span>Add reference image</span></button>
+              {referenceImage && <div className="reference-image-preview"><img src={referenceImage.dataUrl} alt="Reference preview"/><span title={referenceImage.name}>{referenceImage.name}</span><button onClick={() => { setReferenceImage(null); setStatus('Reference image removed'); }}>×</button></div>}
+            </div>
             {showSnapPanel && (
               <div className="snap-popover" onPointerDown={(e) => e.stopPropagation()}>
                 <div className="snap-popover-head">
@@ -2888,6 +2900,18 @@ export default function App() {
                  <span className="floating-badge">{selectedIds.length > 1 ? `${selectedIds.length} SEL` : transformState.locked ? 'LOCKED' : 'OBJECT'}</span>
                  <button className="floating-collapse-btn" onClick={() => setInspectorExpanded((v) => !v)} title={inspectorExpanded ? 'Collapse Inspector' : 'Expand Inspector'}>{inspectorExpanded ? '▾' : '▸'}</button>
                </div>
+               {lastSurfaceHit?.objectId === selectedRef.current?.uuid && <div className="surface-tracker-card">
+                 <div className="surface-tracker-title">LAST CLICKED SURFACE</div>
+                 <div><b>{lastSurfaceHit.side.toUpperCase()}</b><span>Face {lastSurfaceHit.faceIndex ?? 'N/A'}</span></div>
+                 <small>Local: {lastSurfaceHit.localPosition.map(v => v.toFixed(3)).join(', ')}</small>
+                 <small>UV: {lastSurfaceHit.uv ? lastSurfaceHit.uv.map(v => v.toFixed(3)).join(', ') : 'Not available'}</small>
+               </div>}
+               {referenceImage && <div className="reference-apply-prompt">
+                 <strong>Reference image available</strong>
+                 <span>Would you like to apply your reference image to this object?</span>
+                 <div><button onClick={() => setStatus('Reference image is ready. Whole-object and surface mapping will be added in the next implementation stage.')}>Yes</button><button onClick={() => setStatus('Reference image application skipped')}>No</button></div>
+                 <small>Image mapping is not active yet. The surface tracker is recording the clicked region for the next stage.</small>
+               </div>}
                <div className="floating-object-actions">
                  <button onClick={duplicateSelected} title="Duplicate (Shift+D)">Duplicate</button>
                  <button onClick={copySelected} title="Copy (Ctrl+C)">Copy</button>
