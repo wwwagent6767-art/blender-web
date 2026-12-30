@@ -1413,12 +1413,18 @@ export default function App() {
 
     // Build each asset as one editable mesh so existing selection, transforms,
     // history, save/open and export paths continue to treat it as a normal object.
-    const parts: THREE.BufferGeometry[] = [];
+    const partGeometries = new Map<string, THREE.BufferGeometry[]>();
+    let activePart = 'Body';
+    const addPartGeometry = (geometry: THREE.BufferGeometry) => {
+      const bucket = partGeometries.get(activePart) ?? [];
+      bucket.push(geometry);
+      partGeometries.set(activePart, bucket);
+    };
     const addEllipsoid = (x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
       const g = new THREE.SphereGeometry(1, 16, 12);
       g.scale(sx, sy, sz);
       g.translate(x, y, z);
-      parts.push(g);
+      addPartGeometry(g);
     };
     const addSegment = (
       ax: number, ay: number, az: number,
@@ -1441,9 +1447,11 @@ export default function App() {
     if (kind === 'humanSkeleton') {
       label = 'Human Skeleton';
       color = '#e5ddc8';
-      // Skull, jaw, spine and rib cage.
+      // Skull and jaw.
+      activePart = 'Head';
       addEllipsoid(0, 2.02, 0, 0.16, 0.19, 0.14);
       addEllipsoid(0, 1.88, 0, 0.11, 0.055, 0.105);
+      activePart = 'Torso';
       addSegment(0, 1.82, 0, 0, 1.05, 0, 0.045, 0.055);
       for (let i = 0; i < 7; i++) {
         const y = 1.72 - i * 0.085;
@@ -1458,6 +1466,7 @@ export default function App() {
       addEllipsoid(0, 1.0, 0, 0.2, 0.12, 0.13);
       // Shoulder girdle, arms, hands and finger rays.
       for (const side of [-1, 1]) {
+        activePart = side < 0 ? 'Left Arm' : 'Right Arm';
         addEllipsoid(side * 0.24, 1.66, 0, 0.065, 0.065, 0.065);
         addSegment(side * 0.24, 1.66, 0, side * 0.43, 1.34, 0, 0.045);
         addEllipsoid(side * 0.43, 1.34, 0, 0.05, 0.05, 0.05);
@@ -1468,6 +1477,7 @@ export default function App() {
           addSegment(x, 0.94, 0, x + side * 0.018, 0.84 - (finger % 2) * 0.025, 0, 0.012, 0.008);
         }
         // Pelvis, legs, ankles and feet.
+        activePart = side < 0 ? 'Left Leg' : 'Right Leg';
         addSegment(0, 1.02, 0, side * 0.16, 0.9, 0, 0.055);
         addEllipsoid(side * 0.16, 0.88, 0, 0.065, 0.07, 0.065);
         addSegment(side * 0.16, 0.88, 0, side * 0.18, 0.48, 0, 0.055, 0.04);
@@ -1478,22 +1488,29 @@ export default function App() {
     } else if (kind === 'humanDoll') {
       label = 'Human Doll';
       color = '#aeb9c5';
+      activePart = 'Torso';
       addEllipsoid(0, 1.48, 0, 0.27, 0.39, 0.16);
       addEllipsoid(0, 1.05, 0, 0.22, 0.2, 0.14);
+      activePart = 'Neck';
       addSegment(0, 1.78, 0, 0, 1.88, 0, 0.09);
+      activePart = 'Head';
       addEllipsoid(0, 2.04, 0, 0.17, 0.2, 0.15);
       // Simple predeclared face planes/features, deliberately mannequin-like.
       addEllipsoid(-0.065, 2.08, 0.132, 0.025, 0.022, 0.012);
       addEllipsoid(0.065, 2.08, 0.132, 0.025, 0.022, 0.012);
       addEllipsoid(0, 2.015, 0.145, 0.025, 0.04, 0.018);
+      activePart = 'Left Arm';
       addSegment(-0.27, 1.68, 0, -0.4, 1.32, 0, 0.095, 0.075);
       addSegment(-0.4, 1.32, 0, -0.43, 0.98, 0, 0.07, 0.06);
+      activePart = 'Right Arm';
       addSegment(0.27, 1.68, 0, 0.4, 1.32, 0, 0.095, 0.075);
       addSegment(0.4, 1.32, 0, 0.43, 0.98, 0, 0.07, 0.06);
       addEllipsoid(-0.43, 0.92, 0.015, 0.075, 0.12, 0.065);
       addEllipsoid(0.43, 0.92, 0.015, 0.075, 0.12, 0.065);
+      activePart = 'Left Leg';
       addSegment(-0.13, 0.98, 0, -0.15, 0.52, 0, 0.12, 0.095);
       addSegment(-0.15, 0.52, 0, -0.16, 0.12, 0, 0.085, 0.065);
+      activePart = 'Right Leg';
       addSegment(0.13, 0.98, 0, 0.15, 0.52, 0, 0.12, 0.095);
       addSegment(0.15, 0.52, 0, 0.16, 0.12, 0, 0.085, 0.065);
       addEllipsoid(-0.16, 0.07, 0.07, 0.105, 0.06, 0.17);
@@ -1541,33 +1558,56 @@ export default function App() {
       }
     }
 
-    const geometry = BufferGeometryUtils.mergeGeometries(parts, false);
-    parts.forEach(part => part.dispose());
-    if (!geometry) {
+    const partMeshes: THREE.Mesh[] = [];
+    const modelId = THREE.MathUtils.generateUUID();
+    let modelMinY = Number.POSITIVE_INFINITY;
+    const mergedParts = new Map<string, THREE.BufferGeometry>();
+    for (const [partName, geometries] of partGeometries) {
+      const merged = BufferGeometryUtils.mergeGeometries(geometries, false);
+      geometries.forEach(geometry => geometry.dispose());
+      if (!merged) {
+        mergedParts.forEach(geometry => geometry.dispose());
+        setStatus('Could not build model part: ' + partName);
+        return;
+      }
+      merged.computeVertexNormals();
+      merged.computeBoundingBox();
+      merged.computeBoundingSphere();
+      modelMinY = Math.min(modelMinY, merged.boundingBox?.min.y ?? 0);
+      mergedParts.set(partName, merged);
+    }
+
+    for (const [partName, geometry] of mergedParts) {
+      const material = new THREE.MeshStandardMaterial({
+        color,
+        roughness: kind === 'humanSkeleton' ? 0.72 : 0.58,
+        metalness: 0.02,
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.name = label + ' · ' + partName;
+      mesh.userData.modelId = modelId;
+      mesh.userData.modelName = label;
+      mesh.userData.modelPart = partName;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.position.y = Number.isFinite(modelMinY) ? -modelMinY : 0;
+      scene.add(mesh);
+      partMeshes.push(mesh);
+    }
+
+    if (partMeshes.length === 0) {
       setStatus('Could not build the prebuilt model geometry.');
       return;
     }
-    geometry.computeVertexNormals();
-    geometry.computeBoundingBox();
-    geometry.computeBoundingSphere();
-    const material = new THREE.MeshStandardMaterial({
-      color,
-      roughness: kind === 'humanSkeleton' ? 0.72 : 0.58,
-      metalness: 0.02,
-    });
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.name = label + ' ' + (objectsRef.current.length + 1);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    const bounds = geometry.boundingBox!;
-    mesh.position.y = -bounds.min.y;
-    scene.add(mesh);
-    objectsRef.current.push(mesh);
-    historyRef.current.push(new CreateObjectsCommand('Create ' + mesh.name, [mesh], addMeshesToScene, removeMeshesFromScene, true));
+    objectsRef.current.push(...partMeshes);
+    historyRef.current.push(new CreateObjectsCommand('Create ' + label, partMeshes, addMeshesToScene, removeMeshesFromScene, true));
     setObjectCount(objectsRef.current.length);
-    applySelection(selectSingle(mesh), 'Added ' + mesh.name + ' from the prebuilt model library.');
+    setMeshTabAvailable(true);
+    setShowMeshTab(true);
+    setMeshEditActive(false);
+    applySelection(selectSingle(partMeshes.find(part => part.userData.modelPart === 'Torso') ?? partMeshes[0]), 'Created ' + label + ' with ' + partMeshes.length + ' independently editable parts.');
     focusSelected();
-    setStatus('Added ' + mesh.name + ' · Adjust Length, Breadth and Height in the Object Inspector.');
+    setStatus('Created ' + label + ' · select Head, Neck, Torso, arms or legs independently. Mesh Vector Points can edit each part.
   };
 
   const finishPolygon = () => {
@@ -1713,7 +1753,7 @@ export default function App() {
   const selectMergedPart=(index:number)=>{const owner=objectsRef.current.find(mesh=>mesh.userData.isMergedMesh);const parts=owner?.userData.sourceParts as THREE.Mesh[]|undefined;const part=parts?.[index];if(!owner||!part)return;selectedRef.current=part;setSelectedName(part.name);setPosition({x:part.position.x,y:part.position.y,z:part.position.z});const bounds=new THREE.Box3().setFromObject(part);const size=bounds.getSize(new THREE.Vector3());const mat=Array.isArray(part.material)?part.material[0]:part.material;setInspector({length:Number(size.x.toFixed(3)),breadth:Number(size.z.toFixed(3)),height:Number(size.y.toFixed(3)),opacity:mat.opacity,color:'#'+(mat as THREE.MeshStandardMaterial).color.getHexString()});setIsTextSelected(false);setStatus('Selected '+part.name+'. Transform edits rebuild the merged preview.');};
   const updatePositionAxis=(axis:'x'|'y'|'z',value:number)=>{const selected=selectedRef.current;if(!selected||!Number.isFinite(value))return;const owner=selected.userData.mergeOwner as THREE.Mesh|undefined;const previous=selected.position[axis];selected.position[axis]=value;setPosition(p=>({...p,[axis]:value}));if(owner){rebuildMergedPreview(owner);setMeshParts((owner.userData.sourceParts as THREE.Mesh[]).map(part=>({name:part.name,position:part.position.clone()})));setStatus('Merged preview updated from source-part transform.');}else if(selected.userData.isMergedMesh){const parts=selected.userData.sourceParts as THREE.Mesh[]|undefined;if(parts){const delta=value-previous;parts.forEach(part=>{part.position[axis]+=delta;});rebuildMergedPreview(selected);setMeshParts(parts.map(part=>({name:part.name,position:part.position.clone()})));}}};
 
-  const beginMeshEdit=()=>{const mesh=selectedRef.current;if(!mesh?.userData.isMergedMesh){setStatus('Select a Boolean Union result to edit its mesh');return;}if(meshEditBackupRef.current)return;const material=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();meshEditBackupRef.current={mesh,geometry:mesh.geometry.clone(),material};const ghost=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();(Array.isArray(ghost)?ghost:[ghost]).forEach(m=>{m.transparent=true;m.opacity=0.42;m.depthWrite=false;(m as THREE.Material & {wireframe?:boolean}).wireframe=true;});const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=ghost;mesh.userData.meshEditActive=true;mesh.userData.collisionEnabled=false;setMeshEditActive(true);setStatus('Mesh edit active. Collision flag paused; this viewport has no live physics simulation yet.');};
+  const beginMeshEdit=()=>{const mesh=selectedRef.current;if(!mesh){setStatus('Select a mesh part before entering Mesh Edit');return;}if(meshEditBackupRef.current)return;const material=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();meshEditBackupRef.current={mesh,geometry:mesh.geometry.clone(),material};const ghost=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();(Array.isArray(ghost)?ghost:[ghost]).forEach(m=>{m.transparent=true;m.opacity=0.42;m.depthWrite=false;(m as THREE.Material & {wireframe?:boolean}).wireframe=true;});const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=ghost;mesh.userData.meshEditActive=true;mesh.userData.collisionEnabled=false;setMeshEditActive(true);setStatus('Mesh edit active. Collision flag paused; this viewport has no live physics simulation yet.');};
   const finishMeshEdit=(accept:boolean)=>{const backup=meshEditBackupRef.current;if(!backup)return;const mesh=backup.mesh;if(!accept){mesh.geometry.dispose();mesh.geometry=backup.geometry;}else{backup.geometry.dispose();mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();}const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=backup.material;mesh.userData.meshEditActive=false;mesh.userData.collisionEnabled=true;meshEditBackupRef.current=null;setMeshEditActive(false);setStatus(accept?'Mesh changes applied. Solid display restored.':'Mesh changes cancelled and original geometry restored.');};
   const replaceEditedGeometry=(next:THREE.BufferGeometry)=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh||!meshEditActive){next.dispose();return;}mesh.geometry.dispose();mesh.geometry=next;mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();setMeshGeometryRevision(value=>value+1);};
   const subdivideSelectedMesh=()=>{const mesh=meshEditBackupRef.current?.mesh;if(mesh){const count=mesh.geometry.getAttribute('position').count;if(count*4>250000){setStatus('Subdivision stopped to protect browser memory. Reduce mesh density first.');return;}replaceEditedGeometry(subdivideMeshGeometry(mesh.geometry));setStatus('Subdivide complete: each triangle split into four.');}};
