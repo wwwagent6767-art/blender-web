@@ -1295,6 +1295,169 @@ export default function App() {
     setStatus(`Created ${mesh.name} and framed it in the viewport · ${faceCount} surfaces · ${Math.round(triangleCount)} triangles`);
   };
 
+  type PrebuiltModelKind = 'humanSkeleton' | 'humanDoll' | 'farmAnimal' | 'aquaticAnimal' | 'smallAnimal';
+
+  const createPrebuiltModel = (kind: PrebuiltModelKind) => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+
+    // Build each asset as one editable mesh so existing selection, transforms,
+    // history, save/open and export paths continue to treat it as a normal object.
+    const parts: THREE.BufferGeometry[] = [];
+    const addEllipsoid = (x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
+      const g = new THREE.SphereGeometry(1, 16, 12);
+      g.scale(sx, sy, sz);
+      g.translate(x, y, z);
+      parts.push(g);
+    };
+    const addSegment = (
+      ax: number, ay: number, az: number,
+      bx: number, by: number, bz: number,
+      radius: number, endRadius = radius,
+    ) => {
+      const start = new THREE.Vector3(ax, ay, az);
+      const end = new THREE.Vector3(bx, by, bz);
+      const direction = new THREE.Vector3().subVectors(end, start);
+      const g = new THREE.CylinderGeometry(endRadius, radius, direction.length(), 10, 1);
+      g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+      g.position.copy(start.add(end).multiplyScalar(0.5));
+      parts.push(g);
+    };
+
+    let label = '';
+    let color = '#c9d1d9';
+    if (kind === 'humanSkeleton') {
+      label = 'Human Skeleton';
+      color = '#e5ddc8';
+      // Skull, jaw, spine and rib cage.
+      addEllipsoid(0, 2.02, 0, 0.16, 0.19, 0.14);
+      addEllipsoid(0, 1.88, 0, 0.11, 0.055, 0.105);
+      addSegment(0, 1.82, 0, 0, 1.05, 0, 0.045, 0.055);
+      for (let i = 0; i < 7; i++) {
+        const y = 1.72 - i * 0.085;
+        const width = 0.22 - i * 0.012;
+        addSegment(0, y, 0, -width, y - 0.12, 0, 0.025, 0.018);
+        addSegment(0, y, 0, width, y - 0.12, 0, 0.025, 0.018);
+        addSegment(-width, y - 0.12, 0, 0, y - 0.16, 0, 0.018, 0.014);
+        addSegment(width, y - 0.12, 0, 0, y - 0.16, 0, 0.018, 0.014);
+      }
+      addSegment(-0.2, 1.65, 0, 0, 1.58, 0, 0.035);
+      addSegment(0.2, 1.65, 0, 0, 1.58, 0, 0.035);
+      addEllipsoid(0, 1.0, 0, 0.2, 0.12, 0.13);
+      // Shoulder girdle, arms, hands and finger rays.
+      for (const side of [-1, 1]) {
+        addEllipsoid(side * 0.24, 1.66, 0, 0.065, 0.065, 0.065);
+        addSegment(side * 0.24, 1.66, 0, side * 0.43, 1.34, 0, 0.045);
+        addEllipsoid(side * 0.43, 1.34, 0, 0.05, 0.05, 0.05);
+        addSegment(side * 0.43, 1.34, 0, side * 0.52, 1.02, 0, 0.035, 0.03);
+        addEllipsoid(side * 0.53, 0.96, 0, 0.045, 0.09, 0.035);
+        for (let finger = 0; finger < 4; finger++) {
+          const x = side * (0.5 + finger * 0.022);
+          addSegment(x, 0.94, 0, x + side * 0.018, 0.84 - (finger % 2) * 0.025, 0, 0.012, 0.008);
+        }
+        // Pelvis, legs, ankles and feet.
+        addSegment(0, 1.02, 0, side * 0.16, 0.9, 0, 0.055);
+        addEllipsoid(side * 0.16, 0.88, 0, 0.065, 0.07, 0.065);
+        addSegment(side * 0.16, 0.88, 0, side * 0.18, 0.48, 0, 0.055, 0.04);
+        addEllipsoid(side * 0.18, 0.46, 0, 0.045, 0.05, 0.045);
+        addSegment(side * 0.18, 0.46, 0, side * 0.18, 0.1, 0, 0.035, 0.028);
+        addEllipsoid(side * 0.18, 0.07, 0.055, 0.065, 0.045, 0.13);
+      }
+    } else if (kind === 'humanDoll') {
+      label = 'Human Doll';
+      color = '#aeb9c5';
+      addEllipsoid(0, 1.48, 0, 0.27, 0.39, 0.16);
+      addEllipsoid(0, 1.05, 0, 0.22, 0.2, 0.14);
+      addSegment(0, 1.78, 0, 0, 1.88, 0, 0.09);
+      addEllipsoid(0, 2.04, 0, 0.17, 0.2, 0.15);
+      // Simple predeclared face planes/features, deliberately mannequin-like.
+      addEllipsoid(-0.065, 2.08, 0.132, 0.025, 0.022, 0.012);
+      addEllipsoid(0.065, 2.08, 0.132, 0.025, 0.022, 0.012);
+      addEllipsoid(0, 2.015, 0.145, 0.025, 0.04, 0.018);
+      addSegment(-0.27, 1.68, 0, -0.4, 1.32, 0, 0.095, 0.075);
+      addSegment(-0.4, 1.32, 0, -0.43, 0.98, 0, 0.07, 0.06);
+      addSegment(0.27, 1.68, 0, 0.4, 1.32, 0, 0.095, 0.075);
+      addSegment(0.4, 1.32, 0, 0.43, 0.98, 0, 0.07, 0.06);
+      addEllipsoid(-0.43, 0.92, 0.015, 0.075, 0.12, 0.065);
+      addEllipsoid(0.43, 0.92, 0.015, 0.075, 0.12, 0.065);
+      addSegment(-0.13, 0.98, 0, -0.15, 0.52, 0, 0.12, 0.095);
+      addSegment(-0.15, 0.52, 0, -0.16, 0.12, 0, 0.085, 0.065);
+      addSegment(0.13, 0.98, 0, 0.15, 0.52, 0, 0.12, 0.095);
+      addSegment(0.15, 0.52, 0, 0.16, 0.12, 0, 0.085, 0.065);
+      addEllipsoid(-0.16, 0.07, 0.07, 0.105, 0.06, 0.17);
+      addEllipsoid(0.16, 0.07, 0.07, 0.105, 0.06, 0.17);
+    } else if (kind === 'farmAnimal') {
+      label = 'Farm Animal Base';
+      color = '#b7a58e';
+      // Neutral four-legged body plan: not a cow, horse, goat or other single species.
+      addEllipsoid(0, 0.98, 0, 0.72, 0.34, 0.3);
+      addSegment(0.48, 1.08, 0, 0.72, 1.38, 0, 0.19, 0.14);
+      addEllipsoid(0.78, 1.45, 0, 0.23, 0.2, 0.19);
+      addEllipsoid(0.96, 1.39, 0.08, 0.1, 0.07, 0.1);
+      addSegment(-0.62, 1.08, 0, -0.82, 1.3, 0, 0.035, 0.018);
+      for (const x of [-0.48, 0.48]) for (const z of [-0.2, 0.2]) {
+        addSegment(x, 0.88, z, x + (x < 0 ? -0.025 : 0.025), 0.12, z, 0.085, 0.055);
+        addEllipsoid(x, 0.12, z, 0.075, 0.09, 0.075);
+      }
+    } else if (kind === 'aquaticAnimal') {
+      label = 'Aquatic Animal Base';
+      color = '#83aebc';
+      // General aquatic silhouette with replaceable fin/tail geometry, not a whale.
+      addEllipsoid(0, 0.98, 0, 0.78, 0.3, 0.25);
+      addEllipsoid(0.66, 1.02, 0, 0.22, 0.2, 0.19);
+      addSegment(-0.68, 0.98, 0, -0.98, 1.08, 0, 0.12, 0.07);
+      addSegment(-0.98, 1.08, 0, -1.12, 1.24, 0, 0.07, 0.012);
+      addSegment(-0.98, 1.08, 0, -1.12, 0.92, 0, 0.07, 0.012);
+      addSegment(0.02, 0.79, 0, 0.12, 0.52, 0, 0.11, 0.012);
+      addSegment(-0.38, 0.8, 0, -0.55, 0.58, 0.25, 0.1, 0.012);
+      addSegment(-0.38, 0.8, 0, -0.55, 0.58, -0.25, 0.1, 0.012);
+      addSegment(0.28, 1.18, 0, 0.12, 1.43, 0, 0.09, 0.012);
+    } else {
+      label = 'Small Animal Base';
+      color = '#b6a5a0';
+      // Compact, generic quadruped proportions. No rabbit-specific long ears or silhouette.
+      addEllipsoid(0, 0.7, 0, 0.48, 0.25, 0.23);
+      addSegment(0.32, 0.78, 0, 0.52, 0.98, 0, 0.13, 0.11);
+      addEllipsoid(0.58, 1.02, 0, 0.18, 0.17, 0.17);
+      addEllipsoid(0.7, 0.99, 0.1, 0.075, 0.055, 0.075);
+      addSegment(0.55, 1.15, -0.09, 0.52, 1.29, -0.12, 0.055, 0.018);
+      addSegment(0.55, 1.15, 0.09, 0.52, 1.29, 0.12, 0.055, 0.018);
+      addSegment(-0.42, 0.78, 0, -0.66, 0.92, 0, 0.025, 0.012);
+      for (const x of [-0.3, 0.3]) for (const z of [-0.15, 0.15]) {
+        addSegment(x, 0.62, z, x + (x < 0 ? -0.025 : 0.025), 0.08, z, 0.065, 0.045);
+        addEllipsoid(x, 0.07, z, 0.06, 0.065, 0.06);
+      }
+    }
+
+    const geometry = BufferGeometryUtils.mergeGeometries(parts, false);
+    parts.forEach(part => part.dispose());
+    if (!geometry) {
+      setStatus('Could not build the prebuilt model geometry.');
+      return;
+    }
+    geometry.computeVertexNormals();
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    const material = new THREE.MeshStandardMaterial({
+      color,
+      roughness: kind === 'humanSkeleton' ? 0.72 : 0.58,
+      metalness: 0.02,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = label + ' ' + (objectsRef.current.length + 1);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const bounds = geometry.boundingBox!;
+    mesh.position.y = -bounds.min.y;
+    scene.add(mesh);
+    objectsRef.current.push(mesh);
+    historyRef.current.push(new CreateObjectsCommand('Create ' + mesh.name, [mesh], addMeshesToScene, removeMeshesFromScene, true));
+    setObjectCount(objectsRef.current.length);
+    applySelection(selectSingle(mesh), 'Added ' + mesh.name + ' from the prebuilt model library.');
+    focusSelected();
+    setStatus('Added ' + mesh.name + ' · Adjust Length, Breadth and Height in the Object Inspector.');
+  };
+
   const finishPolygon = () => {
     const points=polygonPointsRef.current;const scene=sceneRef.current;
     if(!scene||points.length<3){setStatus('A 3D polygon needs at least three points.');return;}
@@ -2809,6 +2972,17 @@ export default function App() {
 
            {rightTab === 'object' && (
              <div className="object-tab-panel">
+          <section className="prebuilt-model-library">
+            <div className="custom-builder-heading"><strong>PREBUILT MODEL LIBRARY</strong><span>5 ASSETS</span></div>
+            <p className="custom-builder-hint">Add a ready-made editable base model. Select it to adjust its overall dimensions in the inspector.</p>
+            <div className="prebuilt-model-grid">
+              <button className="model-action" onClick={() => createPrebuiltModel('humanSkeleton')}><b>Human Skeleton</b><small>Detailed skeletal structure</small></button>
+              <button className="model-action" onClick={() => createPrebuiltModel('humanDoll')}><b>Human Doll</b><small>Lightweight mannequin</small></button>
+              <button className="model-action" onClick={() => createPrebuiltModel('farmAnimal')}><b>Farm Animal Base</b><small>Universal large quadruped</small></button>
+              <button className="model-action" onClick={() => createPrebuiltModel('aquaticAnimal')}><b>Aquatic Animal Base</b><small>Universal aquatic silhouette</small></button>
+              <button className="model-action" onClick={() => createPrebuiltModel('smallAnimal')}><b>Small Animal Base</b><small>Universal compact quadruped</small></button>
+            </div>
+          </section>
           <div className="custom-shape-builder">
             <div className="custom-builder-heading"><strong>CUSTOM SHAPE BUILDER</strong><span>PARAMETRIC</span></div>
             <p className="custom-builder-hint">Choose a solid type first. Its geometry controls then show the relevant sides or triangle detail.</p>
