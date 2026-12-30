@@ -35,9 +35,9 @@ const originalReferenceNodes = JSON.stringify(referenceRig.nodes);
 const result = applier.fit(referenceRig, meshPlan, surfaceRig);
 assert(result.surfaceRig.fit.fittedToReferenceRigId === referenceRig.id, 'Surface rig should record the reference rig used for fitting');
 approx(result.scale.u, 1, 'Landscape fit width');
-approx(result.scale.v, 0.5, 'Landscape fit height');
+approx(result.scale.v, 0.5625, 'Landscape fit height');
 approx(result.surfaceRig.bounds.u0, 0, 'Fitted surface left bound');
-approx(result.surfaceRig.bounds.v0, 0.25, 'Fitted surface top bound');
+approx(result.surfaceRig.bounds.v0, 0.21875, 'Fitted surface top bound');
 assert(JSON.stringify(referenceRig.nodes) === originalReferenceNodes, 'Reference rig must remain unchanged during fitting');
 assert(surfaceRig.bounds.u1 - surfaceRig.bounds.u0 === 1, 'Original surface rig should remain unchanged');
 
