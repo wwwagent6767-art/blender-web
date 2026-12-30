@@ -1701,6 +1701,32 @@ export default function App() {
     );
   };
 
+  const clearScreen = () => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    const targets = objectsRef.current.filter((mesh) => !mesh.userData.mergeOwner && !mesh.userData.locked);
+    if (targets.length === 0) { setStatus(objectsRef.current.length ? 'Nothing to clear: all scene objects are locked or managed by a Boolean result.' : 'The stage is already clear.'); return; }
+    let reassignedCount = 0;
+    targets.forEach((mesh) => { reassignedCount += reassignChildrenBeforeDelete(mesh, objectsRef.current, mesh.parent ?? scene).length; });
+    historyRef.current.execute(new DeleteObjectsCommand('Clear screen (' + targets.length + ' objects)', targets, addMeshesToScene, removeMeshesFromScene));
+    applySelection({ items: [], active: null });
+    bumpScene();
+    setStatus('Cleared ' + targets.length + ' object(s). Undo is available.' + (reassignedCount ? ' Preserved ' + reassignedCount + ' child object(s).' : ''));
+  };
+
+  const zoomViewport = (factor: number) => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls || !Number.isFinite(factor) || factor <= 0) return;
+    const offset = camera.position.clone().sub(controls.target);
+    const currentDistance = offset.length();
+    const nextDistance = THREE.MathUtils.clamp(currentDistance * factor, 0.35, 10000);
+    if (!Number.isFinite(nextDistance) || currentDistance < 1e-6) return;
+    camera.position.copy(controls.target).add(offset.multiplyScalar(nextDistance / currentDistance));
+    camera.updateProjectionMatrix(); controls.update();
+    setStatus(factor < 1 ? 'Zoomed in' : 'Zoomed out');
+  };
+
   const copySelected = () => {
     const sources = selectionRef.current.items.filter((m) => !m.userData.mergeOwner);
     if (sources.length === 0) return;
@@ -2515,6 +2541,7 @@ export default function App() {
           <button className="top-button" disabled={!historyStatus.canUndo} title={historyStatus.undoLabel ? `Undo: ${historyStatus.undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'} onClick={handleUndo}>↶ Undo</button>
           <button className="top-button" disabled={!historyStatus.canRedo} title={historyStatus.redoLabel ? `Redo: ${historyStatus.redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'} onClick={handleRedo}>↷ Redo</button>
           <button className="top-button" onClick={saveSceneFile}>Save Scene</button>
+          <button className="top-button clear-screen-button" onClick={clearScreen} disabled={!objectCount} title="Remove unlocked scene objects. Undo restores them.">Clear Screen</button>
           <button className="top-button" onClick={() => sceneFileInputRef.current?.click()}>Open Scene</button>
           <button className="top-button" onClick={() => mergeObjects()}>Boolean Union</button>
           {meshTabAvailable && <button className={showMeshTab?'top-button mesh-tab-active':'top-button'} onClick={()=>setShowMeshTab(v=>!v)}>Mesh</button>}
@@ -2650,6 +2677,8 @@ export default function App() {
               <button className={cameraView === 'front' ? 'control-active' : ''} onClick={() => setCameraPreset('front')}>Front</button>
               <button className={cameraView === 'right' ? 'control-active' : ''} onClick={() => setCameraPreset('right')}>Right</button>
               <button onClick={() => setShowGrid((v) => !v)} className={showGrid ? 'control-active' : ''}>▦ Grid</button>
+              <button onClick={() => zoomViewport(0.82)} title="Zoom in">＋ Zoom</button>
+              <button onClick={() => zoomViewport(1.22)} title="Zoom out">− Zoom</button>
               <label className="mesh-toggle"><input type="checkbox" checked={showMesh} onChange={e=>setShowMesh(e.target.checked)}/> View Mesh</label>
               <button onClick={resetView}>⌖ Focus</button>
             </div>
@@ -2776,7 +2805,17 @@ export default function App() {
                      <button disabled={transformState.locked} onClick={() => applySelectedTransform('all')}>Apply</button>
                    </div>
                    <label className="floating-opacity"><span>Opacity <b>{Math.round(inspector.opacity*100)}%</b></span><input type="range" min="0" max="1" step="0.01" disabled={transformState.locked} value={inspector.opacity} onChange={event=>updateSelectedMaterial({opacity:Number(event.target.value)})}/></label>
-                   <label className="floating-color"><span>Color</span><input type="color" disabled={transformState.locked} value={inspector.color} onChange={event=>updateSelectedMaterial({color:event.target.value})}/></label>
+                   <div className="floating-color-control">
+                      <div className="floating-color-title"><span>Material color</span><code>{inspector.color.toUpperCase()}</code><i style={{ background: inspector.color }} /></div>
+                      {(['R','G','B'] as const).map((channel, index) => {
+                        const value = Number.parseInt(inspector.color.slice(1 + index * 2, 3 + index * 2), 16) || 0;
+                        return <label className={'color-channel color-channel-' + channel.toLowerCase()} key={channel}><span>{channel}</span><input aria-label={channel + ' color channel'} type="range" min="0" max="255" value={value} disabled={transformState.locked} onChange={event => {
+                          const channels = [0,1,2].map(i => Number.parseInt(inspector.color.slice(1 + i * 2, 3 + i * 2), 16) || 0);
+                          channels[index] = Number(event.target.value);
+                          updateSelectedMaterial({ color: '#' + channels.map(v => v.toString(16).padStart(2,'0')).join('') });
+                        }}/></label>;
+                      })}
+                    </div>
                  </>
                )}
              </div>}
