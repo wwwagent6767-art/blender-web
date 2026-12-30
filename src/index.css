@@ -805,3 +805,21 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .floating-object-actions .danger-action:hover{border-color:#d36b60;background:#4a3034}
 .floating-inspector input:disabled{opacity:.45;cursor:not-allowed}
 @media(max-width:1250px){.top-actions .save-state{display:none}.top-actions .top-button{padding-inline:6px;font-size:9px}}
+
+
+/* Expanded shape palette and vertex-level mesh editing controls */
+.shape-section-head{display:flex;align-items:center;justify-content:space-between}
+.shape-section-toggle{width:100%;display:flex;align-items:center;justify-content:space-between;padding:0;border:0;background:transparent;text-align:left;cursor:pointer}
+.shape-section-toggle span{color:#e9a16d;font-size:9px}
+.shape-palette{overflow:hidden;animation:shapePaletteIn .16s ease-out}
+@keyframes shapePaletteIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
+.shape-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.shape-button{min-width:0;min-height:58px;padding:5px 2px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+.shape-button strong{font-size:19px;line-height:1.1}.shape-button span{font-size:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.polygon-tool{margin-top:9px;border-color:#946744;background:#3b3029;color:#ffd0a8}
+.polygon-active{border-color:#eaa16d!important;background:#5a3d2c!important;color:#ffe0c4!important}
+.polygon-builder{display:flex;flex-direction:column;gap:6px;margin-top:7px;padding:8px;border:1px solid #765b47;border-radius:6px;background:#292c32;color:#d9c3ad;font-size:9px}
+.polygon-builder .model-action{margin:0}.polygon-builder button:disabled{opacity:.4;cursor:not-allowed}
+.mesh-vector-toggle{display:flex;align-items:center;gap:9px;padding:10px;border:1px solid #55728a;border-radius:6px;background:#202d38;color:#d9e9f6;cursor:pointer}
+.mesh-vector-toggle input{width:16px;height:16px;accent-color:#73c7ff}
+.mesh-vector-toggle span{display:flex;flex-direction:column;gap:3px}.mesh-vector-toggle b{font-size:10px}.mesh-vector-toggle small{color:#9eb3c4;font-size:9px;line-height:1.4}
