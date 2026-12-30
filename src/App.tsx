@@ -3404,7 +3404,7 @@ export default function App() {
           {rightTab === 'assistant' && (
             <div className="stack-panel">
               <div className="panel-heading">ADAPTIVE RIGGING ASSISTANT <span>{mlFeedbackCount} SAMPLES</span></div>
-              <p className="panel-hint">Learns from explicit useful / not useful feedback. Scene geometry and object names are not uploaded.</p>
+              <p className="panel-hint">Learns from explicit useful / not useful feedback. Scene geometry and object names are not uploaded. Suggestions never change a rig automatically.</p>
               <div className="stack-add-row">
                 <button className="part2-btn" disabled={mlBusy} onClick={() => void refreshAdaptiveSuggestions()}>Refresh</button>
                 <button className="part2-btn" disabled={mlBusy || mlFeedbackCount < 12} onClick={() => void trainAdaptiveModel()}>Train model</button>
@@ -3414,8 +3414,8 @@ export default function App() {
                 <p className="outliner-empty">Suggestions will appear after you provide feedback.</p>
               ) : mlSuggestions.map((suggestion) => (
                 <div className="stack-card" key={suggestion.action}>
-                  <div className="stack-card-head"><b>{suggestion.action.replaceAll('-', ' ')}</b><span>{Math.round(suggestion.confidence * 100)}%</span></div>
-                  <p className="panel-hint">{suggestion.evidenceCount} examples · {suggestion.source === 'neural-model' ? 'TensorFlow.js model' : 'feedback history'}</p>
+                  <div className="stack-card-head"><b>{suggestion.action.replaceAll('-', ' ')}</b><span>{suggestion.evidenceCount ? Math.round(suggestion.confidence * 100) + '%' : 'NEW'}</span></div>
+                  <p className="panel-hint">{suggestion.evidenceCount ? suggestion.evidenceCount + ' examples · ' + (suggestion.source === 'neural-model' ? 'TensorFlow.js model' : 'feedback history') : 'Starter idea · no learned preference yet'}</p>
                   <div className="mesh-action-row">
                     <button className="paint-mode" disabled={mlBusy} onClick={() => void submitAdaptiveFeedback(suggestion.action, true)}>Useful</button>
                     <button className="paint-mode" disabled={mlBusy} onClick={() => void submitAdaptiveFeedback(suggestion.action, false)}>Not useful</button>
