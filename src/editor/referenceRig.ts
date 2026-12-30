@@ -48,8 +48,8 @@ export interface SurfaceMatch {
 }
 
 export class DefaultRigApplier {
-  create(template: ReferenceRig['template'], scope: ReferenceScope): ReferenceRig {
-    return makeRig(template, scope);
+  create(template: ReferenceRig['template'], scope: ReferenceScope, bounds?: ReferenceImageAnalysis['contentBounds']): ReferenceRig {
+    return createDetailedReferenceRig(template, scope, bounds);
   }
 }
 
@@ -226,8 +226,8 @@ function clampRange(value: number, min: number, max: number): number {
 
 function surfaceAnchorFromRegion(hit: SurfaceHitRecord): { u: number; v: number } {
   if (hit.side === 'top' || hit.side === 'bottom') return { u: clamp01(hit.region.u), v: clamp01(hit.region.w) };
-  if (hit.side === 'left' || hit.side === 'right') return { u: clamp01(hit.region.z), v: clamp01(hit.region.y) };
-  return { u: clamp01(hit.region.x), v: clamp01(hit.region.y) };
+  if (hit.side === 'left' || hit.side === 'right') return { u: clamp01(hit.region.w), v: clamp01(hit.region.v) };
+  return { u: clamp01(hit.region.u), v: clamp01(hit.region.v) };
 }
 
 export function analyzeReferenceImage(dataUrl: string): Promise<ReferenceImageAnalysis> {
@@ -258,7 +258,7 @@ export function analyzeReferenceImage(dataUrl: string): Promise<ReferenceImageAn
         const template: ReferenceRig['template'] = transparent ? 'transparent-subject' : aspect > 1.2 ? 'landscape' : aspect < 0.82 ? 'portrait' : 'square';
         const occupancy = bounds.width * bounds.height;
         const scope: ReferenceScope = transparent && occupancy < 0.68 ? 'partial' : occupancy > 0.9 ? 'unknown' : 'regional';
-        const rig = new DefaultRigApplier().create(template, scope);
+        const rig = new DefaultRigApplier().create(template, scope, bounds);
         const warnings = ['Automatic pixel analysis does not identify anatomy or semantic parts such as a left hand.'];
         if (!transparent) warnings.push('The image has no useful transparent subject boundary; content bounds use the full image.');
         if (scope === 'unknown') warnings.push('Image scope is ambiguous. Do not apply it to a whole object without confirmation.');
