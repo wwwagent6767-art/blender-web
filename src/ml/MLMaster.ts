@@ -37,7 +37,7 @@ export interface RiggingSuggestion {
   action: RiggingAction;
   confidence: number;
   evidenceCount: number;
-  source: 'neural-model' | 'learned-history';
+  source: 'neural-model' | 'learned-history' | 'starter';
 }
 
 interface Tensor {
@@ -214,8 +214,8 @@ export class MLMaster {
       const counts = byAction.get(action)!;
       const total = counts.accepted + counts.rejected;
       const historyScore = (counts.accepted + 1) / (total + 2);
-      let confidence = historyScore;
-      let source: RiggingSuggestion['source'] = 'learned-history';
+      let confidence = total === 0 ? 0 : historyScore;
+      let source: RiggingSuggestion['source'] = total === 0 ? 'starter' : 'learned-history';
 
       if (model && total > 0) {
         const tf = await loadTensorFlow();
