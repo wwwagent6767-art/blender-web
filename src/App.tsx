@@ -70,6 +70,7 @@ import { addModifier, applyModifier, getModifiers, moveModifier, removeModifier,
 import { setOriginToCenterOfMass, setOriginToCursor, setOriginToGeometry } from './editor/originOps';
 import { SurfaceInteractionTracker, type SurfaceHitRecord } from './editor/surfaceTracker';
 import { analyzeReferenceImage, matchReferenceToSurface, SurfaceRigApplier, type ReferenceImageAnalysis, type SurfaceMatch, type RigFitResult, type SurfaceRig } from './editor/referenceRig';
+import { adaptiveRiggingAssistant, type RiggingAction, type RiggingSuggestion, type RiggingContext } from './ml/MLMaster';
 
 type ShapeKind = 'rectangle' | 'square' | 'circle' | 'ellipse' | 'triangle' | 'rightTriangle' | 'diamond' | 'pentagon' | 'hexagon' | 'octagon' | 'star' | 'arrow' | 'box' | 'sphere' | 'cylinder' | 'cone' | 'triangularPrism' | 'squarePyramid' | 'tetrahedron' | 'octahedron' | 'dodecahedron' | 'capsule';
 type ToolMode = 'select' | 'move' | 'rotate' | 'scale' | 'boxSelect' | 'circleSelect' | 'add' | 'brush' | 'text' | 'polygon';
@@ -242,7 +243,73 @@ export default function App() {
 
   const bumpScene = useCallback(() => setSceneRevision((v) => v + 1), []);
 
+  const getAdaptiveRiggingContext = useCallback((): RiggingContext => {
+    const selected = selectedRef.current;
+    const positionAttribute = selected?.geometry.getAttribute('position');
+    return {
+      boneCount: Number(selected?.userData.boneCount ?? 0),
+      jointCount: Number(selected?.userData.jointCount ?? 0),
+      meshComplexity: positionAttribute?.count ?? 0,
+      isMirrored: Boolean(selected && selected.scale.x < 0),
+      hasExistingRig: Boolean(selected?.userData.rig || selected?.userData.skeleton),
+    };
+  }, []);
+
+  const refreshAdaptiveSuggestions = useCallback(async () => {
+    setMlBusy(true);
+    try {
+      const count = await adaptiveRiggingAssistant.getFeedbackCount();
+      const suggestions = await adaptiveRiggingAssistant.getSuggestions(getAdaptiveRiggingContext(), 4);
+      setMlFeedbackCount(count);
+      setMlSuggestions(suggestions);
+      setMlMessage(count === 0 ? 'No feedback yet. Mark suggestions useful or not useful to start learning.' : count + ' feedback examples stored locally.');
+    } catch (error) {
+      setMlMessage('Learning is temporarily unavailable: ' + String(error));
+    } finally {
+      setMlBusy(false);
+    }
+  }, [getAdaptiveRiggingContext]);
+
+  const submitAdaptiveFeedback = useCallback(async (action: RiggingAction, accepted: boolean) => {
+    setMlBusy(true);
+    try {
+      await adaptiveRiggingAssistant.recordFeedback(action, accepted, getAdaptiveRiggingContext());
+      await refreshAdaptiveSuggestions();
+    } catch (error) {
+      setMlMessage('Could not save feedback: ' + String(error));
+      setMlBusy(false);
+    }
+  }, [getAdaptiveRiggingContext, refreshAdaptiveSuggestions]);
+
+  const trainAdaptiveModel = useCallback(async () => {
+    setMlBusy(true);
+    try {
+      const result = await adaptiveRiggingAssistant.train();
+      setMlMessage(result.trained ? 'Neural model trained using ' + result.examples + ' explicit feedback examples.' : (result.reason ?? 'More feedback is needed before training.'));
+      await refreshAdaptiveSuggestions();
+    } catch (error) {
+      setMlMessage('Model training unavailable: ' + String(error));
+    } finally {
+      setMlBusy(false);
+    }
+  }, [refreshAdaptiveSuggestions]);
+
+  const resetAdaptiveLearning = useCallback(async () => {
+    setMlBusy(true);
+    try {
+      await adaptiveRiggingAssistant.reset();
+      setMlSuggestions([]);
+      setMlFeedbackCount(0);
+      setMlMessage('Local learning history and saved model have been reset.');
+    } catch (error) {
+      setMlMessage('Reset failed: ' + String(error));
+    } finally {
+      setMlBusy(false);
+    }
+  }, []);
+
   useEffect(() => historyRef.current.subscribe(setHistoryStatus), []);
+  useEffect(() => { void refreshAdaptiveSuggestions(); }, [refreshAdaptiveSuggestions]);
   useEffect(() => { pivotModeRef.current = pivotMode; }, [pivotMode]);
   useEffect(() => { axisLockRef.current = axisLock; }, [axisLock]);
   useEffect(() => { snapSettingsRef.current = snapSettings; }, [snapSettings]);
@@ -250,7 +317,11 @@ export default function App() {
   useEffect(() => { circleRadiusRef.current = circleRadius; }, [circleRadius]);
 
   // --- Part 2: Advanced Object Management state & refs ---
-  const [rightTab, setRightTab] = useState<'scene' | 'object' | 'modifiers' | 'constraints'>('scene');
+  const [rightTab, setRightTab] = useState<'scene' | 'object' | 'modifiers' | 'constraints' | 'assistant'>('scene');
+  const [mlSuggestions, setMlSuggestions] = useState<RiggingSuggestion[]>([]);
+  const [mlFeedbackCount, setMlFeedbackCount] = useState(0);
+  const [mlMessage, setMlMessage] = useState('Collecting explicit feedback.');
+  const [mlBusy, setMlBusy] = useState(false);
   const [collections, setCollections] = useState<ObjectCollection[]>([]);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const customPivotRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
@@ -3005,6 +3076,7 @@ export default function App() {
             <button className={rightTab === 'object' ? 'active' : ''} onClick={() => setRightTab('object')}>Object</button>
             <button className={rightTab === 'modifiers' ? 'active' : ''} onClick={() => setRightTab('modifiers')}>Modifiers{activeModifiers.length > 0 ? ` (${activeModifiers.length})` : ''}</button>
             <button className={rightTab === 'constraints' ? 'active' : ''} onClick={() => setRightTab('constraints')}>Constraints{activeConstraints.length > 0 ? ` (${activeConstraints.length})` : ''}</button>
+            <button className={rightTab === 'assistant' ? 'active' : ''} onClick={() => setRightTab('assistant')}>AI Rig</button>
           </div>
 
           {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select the merged result or one of its source parts'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><label className="mesh-vector-toggle"><input type="checkbox" checked={showMeshVectorPoints} onChange={event=>setShowMeshVectorPoints(event.target.checked)}/> <span><b>Mesh Vector Points</b><small>Show draggable corners, edge midpoints and face points</small></span></label><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
@@ -3326,6 +3398,33 @@ export default function App() {
                   </div>
                 ))
               )}
+            </div>
+          )}
+
+          {rightTab === 'assistant' && (
+            <div className="stack-panel">
+              <div className="panel-heading">ADAPTIVE RIGGING ASSISTANT <span>{mlFeedbackCount} SAMPLES</span></div>
+              <p className="panel-hint">Learns from explicit useful / not useful feedback. Scene geometry and object names are not uploaded.</p>
+              <div className="stack-add-row">
+                <button className="part2-btn" disabled={mlBusy} onClick={() => void refreshAdaptiveSuggestions()}>Refresh</button>
+                <button className="part2-btn" disabled={mlBusy || mlFeedbackCount < 12} onClick={() => void trainAdaptiveModel()}>Train model</button>
+              </div>
+              <p className="panel-hint">{mlMessage}</p>
+              {mlSuggestions.length === 0 ? (
+                <p className="outliner-empty">Suggestions will appear after you provide feedback.</p>
+              ) : mlSuggestions.map((suggestion) => (
+                <div className="stack-card" key={suggestion.action}>
+                  <div className="stack-card-head"><b>{suggestion.action.replaceAll('-', ' ')}</b><span>{Math.round(suggestion.confidence * 100)}%</span></div>
+                  <p className="panel-hint">{suggestion.evidenceCount} examples · {suggestion.source === 'neural-model' ? 'TensorFlow.js model' : 'feedback history'}</p>
+                  <div className="mesh-action-row">
+                    <button className="paint-mode" disabled={mlBusy} onClick={() => void submitAdaptiveFeedback(suggestion.action, true)}>Useful</button>
+                    <button className="paint-mode" disabled={mlBusy} onClick={() => void submitAdaptiveFeedback(suggestion.action, false)}>Not useful</button>
+                  </div>
+                </div>
+              ))}
+              <div className="panel-divider" />
+              <button className="model-action" disabled={mlBusy || mlFeedbackCount === 0} onClick={() => void resetAdaptiveLearning()}>Reset learned preferences</button>
+              <p className="panel-hint">Training starts after 12 examples with both positive and negative feedback. Learning stays on this device.</p>
             </div>
           )}
         </aside>
