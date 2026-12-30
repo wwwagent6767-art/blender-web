@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
-import { CapsuleGeometry } from 'three/examples/jsm/geometries/CapsuleGeometry.js';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ADDITION, Brush, Evaluator } from 'three-bvh-csg';
 
@@ -260,7 +259,12 @@ export default function App() {
         case 'cylinder': geometry = new THREE.CylinderGeometry(0.52, 0.52, 1.15, 40); break;
         case 'cone': geometry = new THREE.ConeGeometry(0.68, 1.3, 40); break;
         case 'torus': geometry = new THREE.TorusGeometry(0.52, 0.2, 18, 56); break;
-        case 'capsule': geometry = new CapsuleGeometry(0.42, 0.7, 8, 20); break;
+        case 'capsule': {
+          const parts=[new THREE.CylinderGeometry(0.42,0.42,0.7,32),new THREE.SphereGeometry(0.42,24,16),new THREE.SphereGeometry(0.42,24,16)];
+          parts[1].translate(0,0.35,0);parts[2].translate(0,-0.35,0);
+          geometry=BufferGeometryUtils.mergeGeometries(parts,false)??new THREE.CylinderGeometry(0.42,0.42,1.5,32);
+          parts.forEach(part=>part.dispose());break;
+        }
         case 'icosahedron': geometry = new THREE.IcosahedronGeometry(0.72, 1); break;
         case 'octahedron': geometry = new THREE.OctahedronGeometry(0.78, 1); break;
         case 'dodecahedron': geometry = new THREE.DodecahedronGeometry(0.72, 0); break;
