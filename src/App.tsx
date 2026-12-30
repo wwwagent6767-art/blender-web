@@ -239,7 +239,7 @@ export default function App() {
   useEffect(() => { circleRadiusRef.current = circleRadius; }, [circleRadius]);
 
   // --- Part 2: Advanced Object Management state & refs ---
-  const [rightTab, setRightTab] = useState<'scene' | 'modifiers' | 'constraints'>('scene');
+  const [rightTab, setRightTab] = useState<'scene' | 'object' | 'modifiers' | 'constraints'>('scene');
   const [collections, setCollections] = useState<ObjectCollection[]>([]);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const customPivotRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
@@ -1291,6 +1291,8 @@ export default function App() {
       sides+2;
     const triangleCount=geometry.index?geometry.index.count/3:geometry.getAttribute('position').count/3;
     applySelection(selectSingle(mesh), `Created ${mesh.name} · ${faceCount} surfaces · ${Math.round(triangleCount)} triangles`);
+    focusSelected();
+    setStatus(`Created ${mesh.name} and framed it in the viewport · ${faceCount} surfaces · ${Math.round(triangleCount)} triangles`);
   };
 
   const finishPolygon = () => {
@@ -2581,34 +2583,6 @@ export default function App() {
             <div className="shape-category-tabs"><button className={shapeCategory==='2d'?'selected':''} onClick={()=>setShapeCategory('2d')}>2D Shapes <small>12</small></button><button className={shapeCategory==='3d'?'selected':''} onClick={()=>setShapeCategory('3d')}>3D Shapes <small>10</small></button></div>
             <div className="shape-grid">{(shapeCategory==='2d'?SHAPES_2D:SHAPES_3D).map((item) => <button key={item.id} title={item.label} className={'shape-button ' + (shape === item.id ? 'chosen' : '')} onClick={() => { setShape(item.id); shapeRef.current = item.id; chooseTool('add'); }}><strong>{item.icon}</strong><span>{item.label}</span></button>)}</div>
           </div>}
-          <div className="custom-shape-builder">
-            <div className="custom-builder-heading"><strong>CUSTOM SHAPE BUILDER</strong><span>PARAMETRIC</span></div>
-            <p className="custom-builder-hint">Choose a solid type first. Its geometry controls then show the relevant sides or triangle detail.</p>
-            <label className="control-label">Prebuilt nature / solid type<select value={customShapeType} onChange={event=>{
-              const next=event.target.value as CustomShapeType;
-              setCustomShapeType(next);
-              if(next==='triangularPrism')setCustomSides(3);
-              else if(next==='hexagonalPrism')setCustomSides(6);
-              else if(next==='pentagonalPyramid')setCustomSides(5);
-              else if(next==='octagonalPyramid')setCustomSides(8);
-            }}>
-              <optgroup label="Core solids"><option value="prism">Prism</option><option value="pyramid">Pyramid</option><option value="frustum">Frustum</option></optgroup>
-              <optgroup label="Round solids"><option value="cylinder">Cylinder</option><option value="cone">Cone</option><option value="truncatedCone">Truncated Cone</option><option value="dome">Dome</option></optgroup>
-              <optgroup label="Polygon solids"><option value="triangularPrism">Triangular Prism</option><option value="hexagonalPrism">Hexagonal Prism</option><option value="pentagonalPyramid">Pentagonal Pyramid</option><option value="octagonalPyramid">Octagonal Pyramid</option><option value="bipyramid">Bipyramid</option><option value="hollowPrism">Hollow Prism</option></optgroup>
-            </select></label>
-            <div className="custom-side-control"><label className="control-label">{customShapeType==='bipyramid'||customShapeType==='dome'?'Triangle segments':'Number of sides'} <strong>{customSides}</strong></label><input type="range" min="3" max="32" step="1" value={customSides} onChange={event=>setCustomSides(Number(event.target.value))}/><div className="custom-side-scale"><span>3 · Low detail</span><span>32 · High detail</span></div></div>
-            <div className="custom-face-count"><span>Estimated surface faces</span><strong>{customShapeType==='bipyramid'?customSides*2:customShapeType==='dome'?customSides*Math.max(2,Math.ceil(customSides/2)):['pyramid','cone','pentagonalPyramid','octagonalPyramid'].includes(customShapeType)?customSides+1:customShapeType==='hollowPrism'?customSides*4:customSides+2}</strong><small>Surface count changes with the selected solid</small></div>
-            <div className="custom-triangle-count"><span>Estimated mesh triangles</span><strong>{customShapeType==='dome'?customSides*Math.max(4,Math.ceil(customSides/2))*2:customShapeType==='bipyramid'?customSides*2:['pyramid','cone','pentagonalPyramid','octagonalPyramid'].includes(customShapeType)?customSides*2:customShapeType==='hollowPrism'?customSides*8:customSides*4}</strong></div>
-            <div className="custom-dimension-grid">
-              <label>Length<input type="number" min="0.1" max="50" step="0.1" value={customLength} onChange={event=>setCustomLength(Number(event.target.value))}/></label>
-              <label>Breadth<input type="number" min="0.1" max="50" step="0.1" value={customBreadth} onChange={event=>setCustomBreadth(Number(event.target.value))}/></label>
-              <label>Height<input type="number" min="0.1" max="50" step="0.1" value={customHeight} onChange={event=>setCustomHeight(Number(event.target.value))}/></label>
-            </div>
-            <label className="control-label">Base rotation <strong>{customRotation}°</strong></label><input type="range" min="0" max="360" step="1" value={customRotation} onChange={event=>setCustomRotation(Number(event.target.value))}/>
-            <div className="custom-material-row"><label>Object color<input type="color" value={customColor} onChange={event=>setCustomColor(event.target.value)}/></label><label className="custom-smooth-toggle"><input type="checkbox" checked={customSmooth} onChange={event=>setCustomSmooth(event.target.checked)}/> Smooth shading</label></div>
-            <button className="model-action custom-create-button" onClick={createCustomShape}>＋ Create Custom Shape</button>
-            <p className="custom-builder-footnote">Creates and selects a new solid at the stage origin. Surface count is an estimate for curved solids; triangle count is measured from the actual geometry.</p>
-          </div>
           <div className="panel-divider" />
           <div className="panel-heading">PAINT & DRAW <span>03</span></div>
           <div className="paint-tool-row"><button className={!eraser ? 'paint-mode active' : 'paint-mode'} onClick={() => { setEraser(false); eraserRef.current = false; chooseTool('brush'); }}>✎ Brush</button><button className={eraser ? 'paint-mode active' : 'paint-mode'} onClick={() => { setEraser(true); eraserRef.current = true; chooseTool('brush'); }}>⌫ Eraser</button></div>
@@ -2826,11 +2800,45 @@ export default function App() {
         <aside className={"right-panel " + (mobileInspectorOpen ? "inspector-open" : "")}>
           <div className="right-panel-tabs">
             <button className={rightTab === 'scene' ? 'active' : ''} onClick={() => setRightTab('scene')}>Scene</button>
+            <button className={rightTab === 'object' ? 'active' : ''} onClick={() => setRightTab('object')}>Object</button>
             <button className={rightTab === 'modifiers' ? 'active' : ''} onClick={() => setRightTab('modifiers')}>Modifiers{activeModifiers.length > 0 ? ` (${activeModifiers.length})` : ''}</button>
             <button className={rightTab === 'constraints' ? 'active' : ''} onClick={() => setRightTab('constraints')}>Constraints{activeConstraints.length > 0 ? ` (${activeConstraints.length})` : ''}</button>
           </div>
 
           {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select the merged result or one of its source parts'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><label className="mesh-vector-toggle"><input type="checkbox" checked={showMeshVectorPoints} onChange={event=>setShowMeshVectorPoints(event.target.checked)}/> <span><b>Mesh Vector Points</b><small>Show draggable corners, edge midpoints and face points</small></span></label><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
+
+           {rightTab === 'object' && (
+             <div className="object-tab-panel">
+          <div className="custom-shape-builder">
+            <div className="custom-builder-heading"><strong>CUSTOM SHAPE BUILDER</strong><span>PARAMETRIC</span></div>
+            <p className="custom-builder-hint">Choose a solid type first. Its geometry controls then show the relevant sides or triangle detail.</p>
+            <label className="control-label">Prebuilt nature / solid type<select value={customShapeType} onChange={event=>{
+              const next=event.target.value as CustomShapeType;
+              setCustomShapeType(next);
+              if(next==='triangularPrism')setCustomSides(3);
+              else if(next==='hexagonalPrism')setCustomSides(6);
+              else if(next==='pentagonalPyramid')setCustomSides(5);
+              else if(next==='octagonalPyramid')setCustomSides(8);
+            }}>
+              <optgroup label="Core solids"><option value="prism">Prism</option><option value="pyramid">Pyramid</option><option value="frustum">Frustum</option></optgroup>
+              <optgroup label="Round solids"><option value="cylinder">Cylinder</option><option value="cone">Cone</option><option value="truncatedCone">Truncated Cone</option><option value="dome">Dome</option></optgroup>
+              <optgroup label="Polygon solids"><option value="triangularPrism">Triangular Prism</option><option value="hexagonalPrism">Hexagonal Prism</option><option value="pentagonalPyramid">Pentagonal Pyramid</option><option value="octagonalPyramid">Octagonal Pyramid</option><option value="bipyramid">Bipyramid</option><option value="hollowPrism">Hollow Prism</option></optgroup>
+            </select></label>
+            <div className="custom-side-control"><label className="control-label">{customShapeType==='bipyramid'||customShapeType==='dome'?'Triangle segments':'Number of sides'} <strong>{customSides}</strong></label><input type="range" min="3" max="32" step="1" value={customSides} onChange={event=>setCustomSides(Number(event.target.value))}/><div className="custom-side-scale"><span>3 · Low detail</span><span>32 · High detail</span></div></div>
+            <div className="custom-face-count"><span>Estimated surface faces</span><strong>{customShapeType==='bipyramid'?customSides*2:customShapeType==='dome'?customSides*Math.max(2,Math.ceil(customSides/2)):['pyramid','cone','pentagonalPyramid','octagonalPyramid'].includes(customShapeType)?customSides+1:customShapeType==='hollowPrism'?customSides*4:customSides+2}</strong><small>Surface count changes with the selected solid</small></div>
+            <div className="custom-triangle-count"><span>Estimated mesh triangles</span><strong>{customShapeType==='dome'?customSides*Math.max(4,Math.ceil(customSides/2))*2:customShapeType==='bipyramid'?customSides*2:['pyramid','cone','pentagonalPyramid','octagonalPyramid'].includes(customShapeType)?customSides*2:customShapeType==='hollowPrism'?customSides*8:customSides*4}</strong></div>
+            <div className="custom-dimension-grid">
+              <label>Length<input type="number" min="0.1" max="50" step="0.1" value={customLength} onChange={event=>setCustomLength(Number(event.target.value))}/></label>
+              <label>Breadth<input type="number" min="0.1" max="50" step="0.1" value={customBreadth} onChange={event=>setCustomBreadth(Number(event.target.value))}/></label>
+              <label>Height<input type="number" min="0.1" max="50" step="0.1" value={customHeight} onChange={event=>setCustomHeight(Number(event.target.value))}/></label>
+            </div>
+            <label className="control-label">Base rotation <strong>{customRotation}°</strong></label><input type="range" min="0" max="360" step="1" value={customRotation} onChange={event=>setCustomRotation(Number(event.target.value))}/>
+            <div className="custom-material-row"><label>Object color<input type="color" value={customColor} onChange={event=>setCustomColor(event.target.value)}/></label><label className="custom-smooth-toggle"><input type="checkbox" checked={customSmooth} onChange={event=>setCustomSmooth(event.target.checked)}/> Smooth shading</label></div>
+            <button className="model-action custom-create-button" onClick={createCustomShape}>＋ Create Custom Shape</button>
+            <p className="custom-builder-footnote">Creates and selects a new solid at the stage origin. Surface count is an estimate for curved solids; triangle count is measured from the actual geometry.</p>
+          </div>
+             </div>
+           )}
 
           {rightTab === 'scene' && (
             <>
