@@ -61,6 +61,7 @@ interface TfApi {
   tensor2d(values: number[][], shape: [number, number]): Tensor;
   loadLayersModel(path: string): Promise<TfModel>;
   tidy<T>(fn: () => T): T;
+  io?: { removeModel?(path: string): Promise<unknown> };
 }
 
 const DB_NAME = 'blender-web-adaptive-rigging';
@@ -105,7 +106,7 @@ function openDatabase(): Promise<IDBDatabase | null> {
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME, { keyPath: 'createdAt', autoIncrement: true });
+        db.createObjectStore(STORE_NAME, { autoIncrement: true });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -203,7 +204,7 @@ export class MLMaster {
 
     let model: TfModel | null = null;
     try {
-      model = await this.getModel(false);
+      if (records.length >= MIN_TRAINING_EXAMPLES) model = await this.getModel(false);
     } catch {
       // History-based suggestions remain available when the model or network is unavailable.
     }
@@ -256,6 +257,7 @@ export class MLMaster {
     try {
       const tf = await loadTensorFlow();
       const model = await this.getModel(true);
+      if (!model) throw new Error('TensorFlow.js model could not be initialized.');
       const xsValues = records.map((record) => encodeRiggingExample(record.action, record.context));
       const ysValues = records.map((record) => [record.accepted ? 1 : 0]);
       const xs = tf.tensor2d(xsValues, [xsValues.length, RIGGING_ACTIONS.length + 5]);
@@ -267,7 +269,7 @@ export class MLMaster {
           shuffle: true,
           verbose: 0,
         });
-        await model.save(MODEL_PATH);
+        if (typeof indexedDB !== 'undefined') await model.save(MODEL_PATH);
       } finally {
         xs.dispose();
         ys.dispose();
