@@ -32,6 +32,7 @@ function subdivideMeshGeometry(source: THREE.BufferGeometry): THREE.BufferGeomet
 
 export default function App() {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const sceneFileInputRef = useRef<HTMLInputElement | null>(null);
   const inspectorElementRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -82,6 +83,7 @@ export default function App() {
   const [dimensionDrafts, setDimensionDrafts] = useState({ length: '1.150', breadth: '1.150', height: '1.150' });
   const [objectCount, setObjectCount] = useState(0);
   const [showGrid, setShowGrid] = useState(true);
+  const [cameraView, setCameraView] = useState<'perspective' | 'top' | 'front' | 'right'>('perspective');
   const [showOutliner, setShowOutliner] = useState(true);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [status, setStatus] = useState('Ready');
@@ -681,7 +683,7 @@ export default function App() {
 
   const updateSelectedDimension = (axis: 'x' | 'y' | 'z', value: number) => {
     const mesh = selectedRef.current;
-    if (!mesh || !Number.isFinite(value) || value <= 0) return;
+    if (!mesh || mesh.userData.locked || !Number.isFinite(value) || value <= 0) return;
     mesh.geometry.computeBoundingBox();
     const bounds = mesh.geometry.boundingBox;
     if (!bounds) return;
@@ -698,7 +700,7 @@ export default function App() {
 
   const updateSelectedMaterial = (patch: Partial<typeof inspector>) => {
     const mesh = selectedRef.current;
-    if (!mesh) return;
+    if (!mesh || mesh.userData.locked) return;
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     if (patch.color) {
       materials.forEach(material => {
@@ -745,6 +747,268 @@ export default function App() {
     controls.target.set(0, 0.5, 0);
     controls.update();
   };
+  const focusSelected = () => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    const selected = selectedRef.current;
+    if (!camera || !controls || !selected) { resetView(); return; }
+    selected.updateWorldMatrix(true, false);
+    const bounds = new THREE.Box3().setFromObject(selected);
+    const center = bounds.getCenter(new THREE.Vector3());
+    const size = bounds.getSize(new THREE.Vector3());
+    const radius = Math.max(size.x, size.y, size.z, 1);
+    const direction = camera.position.clone().sub(controls.target).normalize();
+    controls.target.copy(center);
+    camera.position.copy(center).add(direction.multiplyScalar(radius * 2.8 + 2));
+    camera.lookAt(center);
+    controls.update();
+    setStatus('Focused on ' + selected.name);
+  };
+
+  const setCameraPreset = (view: 'perspective' | 'top' | 'front' | 'right') => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+    const target = selectedRef.current
+      ? new THREE.Box3().setFromObject(selectedRef.current).getCenter(new THREE.Vector3())
+      : new THREE.Vector3(0, 0.5, 0);
+    const distance = Math.max(camera.position.distanceTo(controls.target), 8);
+    camera.up.set(0, 1, 0);
+    if (view === 'top') {
+      camera.position.set(target.x, target.y + distance, target.z + 0.001);
+      camera.up.set(0, 0, -1);
+    } else if (view === 'front') {
+      camera.position.set(target.x, target.y, target.z + distance);
+    } else if (view === 'right') {
+      camera.position.set(target.x + distance, target.y, target.z);
+    } else {
+      camera.position.set(target.x + distance * 0.72, target.y + distance * 0.58, target.z + distance * 0.82);
+    }
+    controls.target.copy(target);
+    camera.lookAt(target);
+    controls.update();
+    setCameraView(view);
+    setStatus(view.toUpperCase() + ' camera view');
+  };
+
+  const duplicateSelected = () => {
+    const source = selectedRef.current;
+    const scene = sceneRef.current;
+    if (!source || !scene) return;
+    if (source.userData.mergeOwner) {
+      setStatus('Select the Boolean Union object itself before duplicating.');
+      return;
+    }
+    const duplicate = source.clone();
+    duplicate.geometry = source.geometry.clone();
+    duplicate.material = Array.isArray(source.material)
+      ? source.material.map(material => material.clone())
+      : source.material.clone();
+    duplicate.position.copy(source.position);
+    duplicate.position.x += Math.max(0.75, source.geometry.boundingBox?.getSize(new THREE.Vector3()).x ?? 1);
+    duplicate.name = source.name + ' copy';
+    duplicate.userData = { ...source.userData };
+    delete duplicate.userData.sourceParts;
+    delete duplicate.userData.mergeOwner;
+    duplicate.userData.isMergedMesh = false;
+    duplicate.userData.locked = false;
+    const sourceCanvas = (source.userData.textCanvas ?? source.userData.paintCanvas) as HTMLCanvasElement | undefined;
+    if (sourceCanvas) {
+      const canvas = document.createElement('canvas');
+      canvas.width = sourceCanvas.width;
+      canvas.height = sourceCanvas.height;
+      canvas.getContext('2d')?.drawImage(sourceCanvas, 0, 0);
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      const materials = Array.isArray(duplicate.material) ? duplicate.material : [duplicate.material];
+      materials.forEach(material => {
+        if ('map' in material) {
+          (material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial).map = texture;
+          material.needsUpdate = true;
+        }
+      });
+      if (source.userData.isText) {
+        duplicate.userData.textCanvas = canvas;
+        duplicate.userData.textTexture = texture;
+      } else {
+        duplicate.userData.paintCanvas = canvas;
+        duplicate.userData.paintTexture = texture;
+      }
+    }
+    scene.add(duplicate);
+    objectsRef.current.push(duplicate);
+    selectedRef.current = duplicate;
+    setSelectedName(duplicate.name);
+    setIsTextSelected(Boolean(duplicate.userData.isText));
+    setObjectCount(objectsRef.current.length);
+    setStatus('Duplicated ' + source.name);
+  };
+
+  const toggleSelectedLock = () => {
+    const mesh = selectedRef.current;
+    if (!mesh) return;
+    mesh.userData.locked = !mesh.userData.locked;
+    setSelectedName(mesh.name);
+    setStatus(mesh.userData.locked ? mesh.name + ' locked' : mesh.name + ' unlocked');
+  };
+
+  const deleteSelected = () => {
+    const mesh = selectedRef.current;
+    const scene = sceneRef.current;
+    if (!mesh || !scene) return;
+    if (mesh.userData.locked) { setStatus('Unlock this object before deleting it.'); return; }
+    if (mesh.userData.mergeOwner) { setStatus('Select the Boolean Union result to remove this object.'); return; }
+    scene.remove(mesh);
+    mesh.traverse(item => {
+      if (item instanceof THREE.Mesh || item instanceof THREE.LineSegments) {
+        item.geometry.dispose();
+        const materials = Array.isArray(item.material) ? item.material : [item.material];
+        materials.forEach(material => material.dispose());
+      }
+    });
+    const parts = mesh.userData.sourceParts as THREE.Mesh[] | undefined;
+    parts?.forEach(part => {
+      part.geometry.dispose();
+      (Array.isArray(part.material) ? part.material : [part.material]).forEach(material => material.dispose());
+    });
+    objectsRef.current = objectsRef.current.filter(item => item !== mesh);
+    selectedRef.current = null;
+    setSelectedName('Nothing selected');
+    setIsTextSelected(false);
+    setObjectCount(objectsRef.current.length);
+    setInspector({ length: 1, breadth: 1, height: 1, opacity: 1, color: '#ffffff' });
+    setStatus('Object deleted');
+    if (!objectsRef.current.some(item => item.userData.isMergedMesh)) {
+      setMeshTabAvailable(false);
+      setShowMeshTab(false);
+      setMeshParts([]);
+    }
+  };
+
+  const saveSceneFile = () => {
+    const records = objectsRef.current.map(mesh => {
+      const material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+      const canvas = (mesh.userData.textCanvas ?? mesh.userData.paintCanvas) as HTMLCanvasElement | undefined;
+      const materialColor = 'color' in material
+        ? '#' + (material as THREE.Material & { color: THREE.Color }).color.getHexString()
+        : '#ffffff';
+      return {
+        name: mesh.name,
+        geometry: mesh.geometry.toJSON(),
+        transform: {
+          position: mesh.position.toArray(),
+          quaternion: mesh.quaternion.toArray(),
+          scale: mesh.scale.toArray(),
+        },
+        material: {
+          color: materialColor,
+          roughness: (material as THREE.MeshStandardMaterial).roughness ?? 0.5,
+          metalness: (material as THREE.MeshStandardMaterial).metalness ?? 0,
+          opacity: material.opacity,
+          transparent: material.transparent,
+          side: material.side,
+        },
+        isText: Boolean(mesh.userData.isText),
+        textValue: mesh.userData.textValue ?? null,
+        canvasDataUrl: canvas?.toDataURL() ?? null,
+        locked: Boolean(mesh.userData.locked),
+      };
+    });
+    const payload = { format: 'blender-web-scene', version: 1, objects: records };
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'blender-web-scene.bws.json';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+    setStatus('Scene saved as a Blender Web project file');
+  };
+
+  const loadSceneFile = async (file: File) => {
+    if (file.size > 25 * 1024 * 1024) { setStatus('Project file is too large (25 MB maximum).'); return; }
+    try {
+      const parsed = JSON.parse(await file.text()) as { format?: string; version?: number; objects?: Array<Record<string, unknown>> };
+      if (parsed.format !== 'blender-web-scene' || parsed.version !== 1 || !Array.isArray(parsed.objects) || parsed.objects.length > 200) {
+        throw new Error('Unsupported or invalid Blender Web project file.');
+      }
+      const geometryLoader = new THREE.BufferGeometryLoader();
+      const scene = sceneRef.current;
+      if (!scene) return;
+      const restored: THREE.Mesh[] = [];
+      for (const record of parsed.objects) {
+        if (!record.geometry || typeof record.name !== 'string' || !record.transform || !record.material) {
+          throw new Error('Project contains an invalid object record.');
+        }
+        const geometry = geometryLoader.parse(record.geometry as Record<string, unknown>);
+        const transform = record.transform as { position: number[]; quaternion: number[]; scale: number[] };
+        const materialData = record.material as { color?: string; roughness?: number; metalness?: number; opacity?: number; transparent?: boolean; side?: THREE.Side };
+        const isText = Boolean(record.isText);
+        const material = isText
+          ? new THREE.MeshBasicMaterial({ color: materialData.color ?? '#ffffff', transparent: true, side: THREE.DoubleSide, depthWrite: false })
+          : new THREE.MeshStandardMaterial({
+              color: materialData.color ?? '#ffffff',
+              roughness: materialData.roughness ?? 0.5,
+              metalness: materialData.metalness ?? 0,
+              opacity: materialData.opacity ?? 1,
+              transparent: materialData.transparent ?? false,
+              side: materialData.side ?? THREE.FrontSide,
+            });
+        let restoredCanvas: HTMLCanvasElement | undefined;
+        if (typeof record.canvasDataUrl === 'string') {
+          const image = new Image();
+          image.src = record.canvasDataUrl;
+          await image.decode();
+          restoredCanvas = document.createElement('canvas');
+          restoredCanvas.width = image.width;
+          restoredCanvas.height = image.height;
+          restoredCanvas.getContext('2d')?.drawImage(image, 0, 0);
+          const texture = new THREE.CanvasTexture(restoredCanvas);
+          texture.colorSpace = THREE.SRGBColorSpace;
+          if (material instanceof THREE.MeshBasicMaterial || material instanceof THREE.MeshStandardMaterial) material.map = texture;
+          material.needsUpdate = true;
+        }
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.name = record.name;
+        mesh.position.fromArray(transform.position);
+        mesh.quaternion.fromArray(transform.quaternion);
+        mesh.scale.fromArray(transform.scale);
+        mesh.userData.isText = isText;
+        mesh.userData.textValue = record.textValue;
+        mesh.userData.locked = Boolean(record.locked);
+        if (restoredCanvas) {
+          if (isText) {
+            mesh.userData.textCanvas = restoredCanvas;
+            mesh.userData.textTexture = (material as THREE.MeshBasicMaterial).map;
+          } else {
+            mesh.userData.paintCanvas = restoredCanvas;
+            mesh.userData.paintTexture = (material as THREE.MeshStandardMaterial).map;
+          }
+        }
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        restored.push(mesh);
+      }
+      objectsRef.current.forEach(mesh => {
+        scene.remove(mesh);
+        mesh.geometry.dispose();
+        (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).forEach(material => material.dispose());
+      });
+      restored.forEach(mesh => scene.add(mesh));
+      objectsRef.current = restored;
+      selectedRef.current = null;
+      setSelectedName('Nothing selected');
+      setIsTextSelected(false);
+      setObjectCount(restored.length);
+      setMeshTabAvailable(false);
+      setShowMeshTab(false);
+      setMeshParts([]);
+      setStatus('Loaded ' + restored.length + ' objects from project file');
+    } catch (error) {
+      setStatus('Could not load project: ' + (error instanceof Error ? error.message : 'invalid file'));
+    }
+  };
+
 
   return (
     <main className="editor-shell">
