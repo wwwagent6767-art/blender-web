@@ -5,6 +5,7 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
 import { SkeletonManager } from './animation/SkeletonManager';
 import { bindGeometryToHumanoid, createHumanoidBoneDescriptor } from './animation/AnatomicalRig';
+import { inspectManifoldGeometry } from './geometry/ManifoldGeometry';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ADDITION, Brush, Evaluator } from 'three-bvh-csg';
 import {
@@ -452,13 +453,15 @@ export default function App() {
     syncSelectionVisuals();
     if (statusMessage) setStatus(statusMessage);
   }, [syncInspectorFromActive, syncSelectionVisuals]);
-  const regenerateAnatomicalRig = useCallback(() => {
+  const regenerateAnatomicalRig = useCallback(async () => {
     const source = selectedRef.current;
     if (!source || source.userData.isText) { setStatus('Select a solid mesh before generating an anatomical rig.'); return; }
     try {
       source.geometry.computeBoundingBox();
       const bounds = source.geometry.boundingBox?.clone();
       if (!bounds || bounds.isEmpty()) throw new Error('The selected mesh has no usable geometry bounds.');
+      const topologyReport = await inspectManifoldGeometry(source.geometry);
+      if (selectedRef.current !== source) return;
       const manager = new SkeletonManager();
       const rig = manager.buildSkeletonFromHierarchy('humanoid-' + source.uuid, createHumanoidBoneDescriptor(bounds));
       const bound = bindGeometryToHumanoid(source.geometry, rig);
@@ -468,7 +471,7 @@ export default function App() {
       skinned.name = source.name;
       skinned.position.copy(source.position); skinned.quaternion.copy(source.quaternion); skinned.scale.copy(source.scale);
       skinned.castShadow = source.castShadow; skinned.receiveShadow = source.receiveShadow; skinned.visible = source.visible;
-      skinned.userData = { ...source.userData, anatomicalRig: { type: 'humanoid', boneNames: rig.bones.map(bone => bone.name), generatedAt: Date.now() } };
+      skinned.userData = { ...source.userData, manifoldValidation: topologyReport, anatomicalRig: { type: 'humanoid', boneNames: rig.bones.map(bone => bone.name), generatedAt: Date.now(), weighting: 'nearest-segment inverse-distance heuristic' } };
       skinned.add(rig.rootBone); skinned.bind(rig.skeleton);
       const parent = source.parent ?? sceneRef.current;
       if (!parent) throw new Error('The selected mesh is not attached to a scene.');
@@ -476,7 +479,7 @@ export default function App() {
       for (const child of [...source.children]) skinned.add(child);
       parent.remove(source);
       objectsRef.current = objectsRef.current.map(mesh => mesh === source ? skinned : mesh);
-      applySelection(selectSingle(skinned), 'Generated anatomical humanoid rig: ' + rig.bones.length + ' bones, ' + validation.vertexCount + ' weighted vertices.');
+      applySelection(selectSingle(skinned), 'Generated humanoid rig: ' + rig.bones.length + ' bones, ' + validation.vertexCount + ' weighted vertices. Manifold solid check: ' + (topologyReport.valid ? 'valid' : 'not a closed solid') + '.');
     } catch (error) { setStatus(error instanceof Error ? error.message : 'Anatomical rig generation failed.'); }
   }, [applySelection]);
 
