@@ -1607,7 +1607,7 @@ export default function App() {
     setMeshEditActive(false);
     applySelection(selectSingle(partMeshes.find(part => part.userData.modelPart === 'Torso') ?? partMeshes[0]), 'Created ' + label + ' with ' + partMeshes.length + ' independently editable parts.');
     focusSelected();
-    setStatus('Created ' + label + ' · select Head, Neck, Torso, arms or legs independently. Mesh Vector Points can edit each part.
+    setStatus('Created ' + label + ' · select Head, Neck, Torso, arms or legs independently. Mesh Vector Points can edit each part.');
   };
 
   const finishPolygon = () => {
