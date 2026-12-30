@@ -188,6 +188,7 @@ export default function App() {
   const [referenceImage, setReferenceImage] = useState<{ name: string; dataUrl: string } | null>(null);
   const [lastSurfaceHit, setLastSurfaceHit] = useState<SurfaceHitRecord | null>(null);
   const [referenceAnalysis, setReferenceAnalysis] = useState<ReferenceImageAnalysis | null>(null);
+  const referenceAnalysisRef = useRef<ReferenceImageAnalysis | null>(null);
   const [referenceMatch, setReferenceMatch] = useState<SurfaceMatch | null>(null);
   const [showGrid, setShowGrid] = useState(true);
   const [cameraView, setCameraView] = useState<'perspective' | 'top' | 'front' | 'right'>('perspective');
@@ -1035,7 +1036,7 @@ export default function App() {
       if (hit?.object instanceof THREE.Mesh) {
         const mesh = hit.object;
         const surfaceRecord = surfaceTrackerRef.current.record(hit, camera);
-        if (surfaceRecord) { setLastSurfaceHit(surfaceRecord); if (referenceAnalysis) setReferenceMatch(matchReferenceToSurface(referenceAnalysis, surfaceRecord)); }
+        if (surfaceRecord) { setLastSurfaceHit(surfaceRecord); const analysis = referenceAnalysisRef.current; if (analysis) setReferenceMatch(matchReferenceToSurface(analysis, surfaceRecord)); }
         if(mergeQueueRef.current.length&&!mesh.userData.isText&&!mergeQueueRef.current.includes(mesh)){pendingMergeRef.current=mesh;setMergePrompt({first:mergeQueueRef.current.map(m=>m.name).join(', '),second:mesh.name});}
         if (event.shiftKey) {
           const next = toggleSelection(selectionRef.current, mesh);
@@ -2833,10 +2834,10 @@ export default function App() {
             </div>
           </div>
           <div className="viewport-wrap" ref={hostRef} style={{ backgroundImage: showGrid ? undefined : 'none' }}><input ref={sceneFileInputRef} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void loadSceneFile(file); event.target.value = ''; }} />
-            <input ref={referenceImageInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={event => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 15 * 1024 * 1024) { setStatus('Reference image must be 15 MB or smaller'); event.target.value = ''; return; } const reader = new FileReader(); reader.onload = () => { if (typeof reader.result === 'string') { const dataUrl = reader.result; setReferenceImage({ name: file.name, dataUrl }); setReferenceAnalysis(null); setReferenceMatch(null); setStatus('Reference image added. Building default rig and mesh plan…'); void analyzeReferenceImage(dataUrl).then(analysis => { setReferenceAnalysis(analysis); setStatus('Default reference rig and mesh plan prepared. Select a target surface to match it.'); }).catch(error => { setReferenceAnalysis(null); setStatus(error instanceof Error ? error.message : 'Reference image analysis failed'); }); } }; reader.onerror = () => setStatus('Could not read reference image'); reader.readAsDataURL(file); event.target.value = ''; }} />
+            <input ref={referenceImageInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={event => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 15 * 1024 * 1024) { setStatus('Reference image must be 15 MB or smaller'); event.target.value = ''; return; } const reader = new FileReader(); reader.onload = () => { if (typeof reader.result === 'string') { const dataUrl = reader.result; setReferenceImage({ name: file.name, dataUrl }); setReferenceAnalysis(null); referenceAnalysisRef.current = null; setReferenceMatch(null); setStatus('Reference image added. Building default rig and mesh plan…'); void analyzeReferenceImage(dataUrl).then(analysis => { setReferenceAnalysis(analysis); referenceAnalysisRef.current = analysis; setStatus('Default reference rig and mesh plan prepared. Select a target surface to match it.'); }).catch(error => { setReferenceAnalysis(null); setStatus(error instanceof Error ? error.message : 'Reference image analysis failed'); }); } }; reader.onerror = () => setStatus('Could not read reference image'); reader.readAsDataURL(file); event.target.value = ''; }} />
             <div className="reference-image-widget" onPointerDown={event => event.stopPropagation()}>
               <button className="reference-image-add" onClick={() => referenceImageInputRef.current?.click()}><span className="reference-image-plus">＋</span><span>Add reference image</span></button>
-              {referenceImage && <div className="reference-image-preview"><img src={referenceImage.dataUrl} alt="Reference preview"/><span title={referenceImage.name}>{referenceImage.name}</span><button onClick={() => { setReferenceImage(null); setReferenceAnalysis(null); setReferenceMatch(null); setStatus('Reference image removed'); }}>×</button></div>}
+              {referenceImage && <div className="reference-image-preview"><img src={referenceImage.dataUrl} alt="Reference preview"/><span title={referenceImage.name}>{referenceImage.name}</span><button onClick={() => { setReferenceImage(null); setReferenceAnalysis(null); referenceAnalysisRef.current = null; setReferenceMatch(null); setStatus('Reference image removed'); }}>×</button></div>}
             </div>
             {showSnapPanel && (
               <div className="snap-popover" onPointerDown={(e) => e.stopPropagation()}>
