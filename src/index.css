@@ -859,3 +859,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .custom-create-button{min-height:38px!important;border-color:#a66d47!important;background:#49362b!important;color:#ffcfaa!important;font-weight:800!important}
 .custom-create-button:hover{background:#5a4030!important;border-color:#e69a63!important}
 @media(max-width:560px){.custom-shape-builder{padding:8px}.custom-dimension-grid{gap:4px}.custom-dimension-grid input{font-size:16px;padding:7px 3px}}
+
+.custom-triangle-count{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 8px;border:1px solid #414e5e;border-radius:5px;background:#202a34;color:#aab8c8;font-size:9px}
+.custom-triangle-count strong{color:#d7e8fa;font:700 13px ui-monospace,monospace}
