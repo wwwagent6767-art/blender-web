@@ -69,7 +69,7 @@ import { addMembersToCollection, createCollection, createGroupForObjects, reassi
 import { addModifier, applyModifier, getModifiers, moveModifier, removeModifier, toggleModifier, updateModifierParams } from './editor/modifiers';
 import { setOriginToCenterOfMass, setOriginToCursor, setOriginToGeometry } from './editor/originOps';
 import { SurfaceInteractionTracker, type SurfaceHitRecord } from './editor/surfaceTracker';
-import { analyzeReferenceImage, matchReferenceToSurface, type ReferenceImageAnalysis, type SurfaceMatch } from './editor/referenceRig';
+import { analyzeReferenceImage, matchReferenceToSurface, SurfaceRigApplier, type ReferenceImageAnalysis, type SurfaceMatch, type RigFitResult, type SurfaceRig } from './editor/referenceRig';
 
 type ShapeKind = 'rectangle' | 'square' | 'circle' | 'ellipse' | 'triangle' | 'rightTriangle' | 'diamond' | 'pentagon' | 'hexagon' | 'octagon' | 'star' | 'arrow' | 'box' | 'sphere' | 'cylinder' | 'cone' | 'triangularPrism' | 'squarePyramid' | 'tetrahedron' | 'octahedron' | 'dodecahedron' | 'capsule';
 type ToolMode = 'select' | 'move' | 'rotate' | 'scale' | 'boxSelect' | 'circleSelect' | 'add' | 'brush' | 'text' | 'polygon';
@@ -190,6 +190,8 @@ export default function App() {
   const [referenceAnalysis, setReferenceAnalysis] = useState<ReferenceImageAnalysis | null>(null);
   const referenceAnalysisRef = useRef<ReferenceImageAnalysis | null>(null);
   const [referenceMatch, setReferenceMatch] = useState<SurfaceMatch | null>(null);
+  const [surfaceRig, setSurfaceRig] = useState<SurfaceRig | null>(null);
+  const [rigFitResult, setRigFitResult] = useState<RigFitResult | null>(null);
   const [showGrid, setShowGrid] = useState(true);
   const [cameraView, setCameraView] = useState<'perspective' | 'top' | 'front' | 'right'>('perspective');
   const [showOutliner, setShowOutliner] = useState(true);
@@ -1036,7 +1038,7 @@ export default function App() {
       if (hit?.object instanceof THREE.Mesh) {
         const mesh = hit.object;
         const surfaceRecord = surfaceTrackerRef.current.record(hit, camera);
-        if (surfaceRecord) { setLastSurfaceHit(surfaceRecord); const analysis = referenceAnalysisRef.current; if (analysis) setReferenceMatch(matchReferenceToSurface(analysis, surfaceRecord)); }
+        if (surfaceRecord) { setLastSurfaceHit(surfaceRecord); const surfaceApplier = new SurfaceRigApplier(); const createdSurfaceRig = surfaceApplier.create(surfaceRecord); setSurfaceRig(createdSurfaceRig); const analysis = referenceAnalysisRef.current; if (analysis) { setReferenceMatch(matchReferenceToSurface(analysis, surfaceRecord)); setRigFitResult(surfaceApplier.fit(analysis.rig, analysis.mesh, createdSurfaceRig)); } else { setRigFitResult(null); } }
         if(mergeQueueRef.current.length&&!mesh.userData.isText&&!mergeQueueRef.current.includes(mesh)){pendingMergeRef.current=mesh;setMergePrompt({first:mergeQueueRef.current.map(m=>m.name).join(', '),second:mesh.name});}
         if (event.shiftKey) {
           const next = toggleSelection(selectionRef.current, mesh);
@@ -2834,10 +2836,10 @@ export default function App() {
             </div>
           </div>
           <div className="viewport-wrap" ref={hostRef} style={{ backgroundImage: showGrid ? undefined : 'none' }}><input ref={sceneFileInputRef} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void loadSceneFile(file); event.target.value = ''; }} />
-            <input ref={referenceImageInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={event => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 15 * 1024 * 1024) { setStatus('Reference image must be 15 MB or smaller'); event.target.value = ''; return; } const reader = new FileReader(); reader.onload = () => { if (typeof reader.result === 'string') { const dataUrl = reader.result; setReferenceImage({ name: file.name, dataUrl }); setReferenceAnalysis(null); referenceAnalysisRef.current = null; setReferenceMatch(null); setStatus('Reference image added. Building default rig and mesh plan…'); void analyzeReferenceImage(dataUrl).then(analysis => { setReferenceAnalysis(analysis); referenceAnalysisRef.current = analysis; setStatus('Default reference rig and mesh plan prepared. Select a target surface to match it.'); }).catch(error => { setReferenceAnalysis(null); setStatus(error instanceof Error ? error.message : 'Reference image analysis failed'); }); } }; reader.onerror = () => setStatus('Could not read reference image'); reader.readAsDataURL(file); event.target.value = ''; }} />
+            <input ref={referenceImageInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={event => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 15 * 1024 * 1024) { setStatus('Reference image must be 15 MB or smaller'); event.target.value = ''; return; } const reader = new FileReader(); reader.onload = () => { if (typeof reader.result === 'string') { const dataUrl = reader.result; setReferenceImage({ name: file.name, dataUrl }); setReferenceAnalysis(null); referenceAnalysisRef.current = null; setReferenceMatch(null); setRigFitResult(null); setStatus('Reference image added. Building default rig and mesh plan…'); void analyzeReferenceImage(dataUrl).then(analysis => { setReferenceAnalysis(analysis); referenceAnalysisRef.current = analysis; setStatus('Default reference rig and mesh plan prepared. Select a target surface to match it.'); }).catch(error => { setReferenceAnalysis(null); setStatus(error instanceof Error ? error.message : 'Reference image analysis failed'); }); } }; reader.onerror = () => setStatus('Could not read reference image'); reader.readAsDataURL(file); event.target.value = ''; }} />
             <div className="reference-image-widget" onPointerDown={event => event.stopPropagation()}>
               <button className="reference-image-add" onClick={() => referenceImageInputRef.current?.click()}><span className="reference-image-plus">＋</span><span>Add reference image</span></button>
-              {referenceImage && <div className="reference-image-preview"><img src={referenceImage.dataUrl} alt="Reference preview"/><span title={referenceImage.name}>{referenceImage.name}</span><button onClick={() => { setReferenceImage(null); setReferenceAnalysis(null); referenceAnalysisRef.current = null; setReferenceMatch(null); setStatus('Reference image removed'); }}>×</button></div>}
+              {referenceImage && <div className="reference-image-preview"><img src={referenceImage.dataUrl} alt="Reference preview"/><span title={referenceImage.name}>{referenceImage.name}</span><button onClick={() => { setReferenceImage(null); setReferenceAnalysis(null); referenceAnalysisRef.current = null; setReferenceMatch(null); setSurfaceRig(null); setRigFitResult(null); setStatus('Reference image removed'); }}>×</button></div>}
             </div>
             {showSnapPanel && (
               <div className="snap-popover" onPointerDown={(e) => e.stopPropagation()}>
@@ -2915,9 +2917,9 @@ export default function App() {
                {referenceImage && referenceAnalysis && <div className="reference-rig-status">
                  <strong>DEFAULT RIG + MESH PLAN READY</strong>
                  <span>{referenceAnalysis.rig.template.replace('-', ' ')} · {referenceAnalysis.rig.scope} scope</span>
-                 <span>{referenceAnalysis.width} × {referenceAnalysis.height}px · {referenceAnalysis.rig.nodes.length} rig anchors</span>
+                 <span>{referenceAnalysis.width} × {referenceAnalysis.height}px · {referenceAnalysis.rig.nodes.length} detailed reference nodes</span>
                  <small>{referenceAnalysis.warnings[0]}</small>
-                 {referenceMatch && <div className="reference-match-result"><b>Surface match: {referenceMatch.matchedSide.toUpperCase()}</b><span>{referenceMatch.decision} · {Math.round(referenceMatch.confidence * 100)}% heuristic confidence</span><small>{referenceMatch.reason}</small></div>}
+                 {referenceMatch && <div className="reference-match-result"><b>Surface match: {referenceMatch.matchedSide.toUpperCase()}</b><span>{referenceMatch.decision} · {Math.round(referenceMatch.confidence * 100)}% heuristic confidence</span><small>{referenceMatch.reason}</small></div>}{surfaceRig && <div className="reference-match-result"><b>Surface Rig: {surfaceRig.nodes.length} nodes</b><span>Face {surfaceRig.sourceFaceIndex ?? 'N/A'} · {surfaceRig.side}</span>{rigFitResult && <><span>Fitted patch: {(rigFitResult.scale.u * 100).toFixed(1)}% × {(rigFitResult.scale.v * 100).toFixed(1)}% of surface</span><small>{rigFitResult.reason}</small></>}</div>}
                </div>}
                {referenceImage && <div className="reference-apply-prompt">
                  <strong>Reference image available</strong>
