@@ -95,7 +95,9 @@ export interface RigFitResult {
   referenceBounds: { width: number; height: number };
   surfaceBounds: { width: number; height: number };
   scale: { u: number; v: number };
-  decision: 'fitted' | 'needs-confirmation';
+  decision: 'fitted' | 'needs-confirmation' | 'shape-mismatch-fitted';
+  shapeMismatch: boolean;
+  referenceCrop: { u0: number; v0: number; u1: number; v1: number };
   reason: string;
 }
 
@@ -144,6 +146,24 @@ export function createDetailedReferenceRig(
   };
 }
 
+
+/** Returns the centered UV crop needed to fit an image into an existing rig aspect without deforming the rig. */
+export function getCenteredReferenceCrop(imageAspect: number, rigAspect: number): { u0: number; v0: number; u1: number; v1: number } {
+  const image = Math.max(1e-4, Number.isFinite(imageAspect) ? imageAspect : 1);
+  const rig = Math.max(1e-4, Number.isFinite(rigAspect) ? rigAspect : 1);
+  if (image > rig) {
+    const width = rig / image;
+    const inset = (1 - width) / 2;
+    return { u0: inset, v0: 0, u1: 1 - inset, v1: 1 };
+  }
+  if (image < rig) {
+    const height = image / rig;
+    const inset = (1 - height) / 2;
+    return { u0: 0, v0: inset, u1: 1, v1: 1 - inset };
+  }
+  return { u0: 0, v0: 0, u1: 1, v1: 1 };
+}
+
 export class SurfaceRigApplier {
   create(hit: SurfaceHitRecord): SurfaceRig {
     const anchor = hit.uv
@@ -175,14 +195,17 @@ export class SurfaceRigApplier {
     };
   }
 
-  fit(reference: ReferenceRig, mesh: ReferenceMeshPlan, surface: SurfaceRig): RigFitResult {
+  fit(reference: ReferenceRig, mesh: ReferenceMeshPlan, surface: SurfaceRig, targetAspect = mesh.imageAspect): RigFitResult {
     const imageWidth = Math.max(1e-4, mesh.normalizedBounds.width * mesh.imageAspect);
     const imageHeight = Math.max(1e-4, mesh.normalizedBounds.height);
     const aspect = imageWidth / imageHeight;
+    const safeTargetAspect = Math.max(1e-4, Number.isFinite(targetAspect) ? targetAspect : aspect);
+    const shapeMismatch = Math.abs(Math.log(aspect / safeTargetAspect)) > 0.12;
+    const referenceCrop = getCenteredReferenceCrop(aspect, safeTargetAspect);
     let width = 1;
     let height = 1;
-    if (aspect >= 1) height = 1 / aspect;
-    else width = aspect;
+    if (safeTargetAspect >= 1) height = 1 / safeTargetAspect;
+    else width = safeTargetAspect;
     // Keep the clicked point as the centre of the fitted patch; clamp the patch to the surface.
     const centerU = clampRange(surface.anchor.u, width / 2, 1 - width / 2);
     const centerV = clampRange(surface.anchor.v, height / 2, 1 - height / 2);
@@ -208,10 +231,14 @@ export class SurfaceRigApplier {
       referenceBounds: { width: imageWidth, height: imageHeight },
       surfaceBounds: { width, height },
       scale: { u: width, v: height },
-      decision: uncertain ? 'needs-confirmation' : 'fitted',
+      decision: uncertain ? 'needs-confirmation' : shapeMismatch ? 'shape-mismatch-fitted' : 'fitted',
+      shapeMismatch,
+      referenceCrop,
       reason: uncertain
         ? 'The surface rig was fitted structurally, but ambiguous image scope or surface orientation requires confirmation.'
-        : 'Reference Rig stayed unchanged. Only the clicked Surface Rig was resized to the reference aspect and content bounds.',
+        : shapeMismatch
+          ? 'The reference shape differs from the existing rig. The rig proportions were preserved and the reference image is center-cropped to fit; no rig deformation was applied.'
+          : 'Reference proportions match the existing rig. The rig was fitted without non-uniform deformation.',
     };
   }
 }
