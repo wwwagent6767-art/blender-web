@@ -234,7 +234,6 @@ export class MLMaster {
     }
 
     return suggestions
-      .filter((item) => item.evidenceCount > 0)
       .sort((a, b) => b.confidence - a.confidence)
       .slice(0, clamp(limit, 1, RIGGING_ACTIONS.length));
   }
