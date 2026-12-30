@@ -72,6 +72,49 @@ export function projectToScreen(
   };
 }
 
+function isEffectivelyVisible(object: THREE.Object3D): boolean {
+  let current: THREE.Object3D | null = object;
+  while (current) {
+    if (!current.visible) return false;
+    current = current.parent;
+  }
+  return true;
+}
+
+function getProjectedBounds(
+  object: THREE.Object3D,
+  camera: THREE.Camera,
+  width: number,
+  height: number,
+): { minX: number; maxX: number; minY: number; maxY: number } | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  object.updateWorldMatrix(true, false);
+  const bounds = new THREE.Box3().setFromObject(object);
+  const points: THREE.Vector3[] = [];
+  if (bounds.isEmpty()) {
+    points.push(object.getWorldPosition(new THREE.Vector3()));
+  } else {
+    for (let x = 0; x < 2; x++) for (let y = 0; y < 2; y++) for (let z = 0; z < 2; z++) {
+      points.push(new THREE.Vector3(
+        x ? bounds.max.x : bounds.min.x,
+        y ? bounds.max.y : bounds.min.y,
+        z ? bounds.max.z : bounds.min.z,
+      ));
+    }
+  }
+  camera.updateWorldMatrix(true, false);
+  const projected = points.map((point) => projectToScreen(point, camera, width, height));
+  // Reject objects fully outside the camera depth range. Bounds are conservative for
+  // perspective views and avoid the old centre-only selection false negatives.
+  if (projected.every((p) => p.z < -1) || projected.every((p) => p.z > 1)) return null;
+  return {
+    minX: Math.min(...projected.map((p) => p.x)),
+    maxX: Math.max(...projected.map((p) => p.x)),
+    minY: Math.min(...projected.map((p) => p.y)),
+    maxY: Math.max(...projected.map((p) => p.y)),
+  };
+}
+
 export function selectInBox<T extends THREE.Object3D>(
   objects: T[],
   camera: THREE.Camera,
@@ -83,63 +126,14 @@ export function selectInBox<T extends THREE.Object3D>(
   const maxX = Math.max(rect.x1, rect.x2);
   const minY = Math.min(rect.y1, rect.y2);
   const maxY = Math.max(rect.y1, rect.y2);
+  if (![minX, maxX, minY, maxY].every(Number.isFinite)) return [];
 
-  const selected: T[] = [];
-  const box = new THREE.Box3();
-  const center = new THREE.Vector3();
-
-  for (const obj of objects) {
-    if (!obj.visible) continue;
-    obj.updateWorldMatrix(true, false);
-    box.setFromObject(obj);
-    if (box.isEmpty()) {
-      obj.getWorldPosition(center);
-    } else {
-      box.getCenter(center);
-    }
-
-    const screenCenter = projectToScreen(center, camera, width, height);
-    const inFront = screenCenter.z >= -1 && screenCenter.z <= 1;
-    if (!inFront) continue;
-
-    if (
-      screenCenter.x >= minX &&
-      screenCenter.x <= maxX &&
-      screenCenter.y >= minY &&
-      screenCenter.y <= maxY
-    ) {
-      selected.push(obj);
-      continue;
-    }
-
-    // Also include if any bounding-box corner projects inside the box.
-    if (!box.isEmpty()) {
-      const corners = [
-        new THREE.Vector3(box.min.x, box.min.y, box.min.z),
-        new THREE.Vector3(box.min.x, box.min.y, box.max.z),
-        new THREE.Vector3(box.min.x, box.max.y, box.min.z),
-        new THREE.Vector3(box.min.x, box.max.y, box.max.z),
-        new THREE.Vector3(box.max.x, box.min.y, box.min.z),
-        new THREE.Vector3(box.max.x, box.min.y, box.max.z),
-        new THREE.Vector3(box.max.x, box.max.y, box.min.z),
-        new THREE.Vector3(box.max.x, box.max.y, box.max.z),
-      ];
-      const hitCorner = corners.some((corner) => {
-        const sc = projectToScreen(corner, camera, width, height);
-        return (
-          sc.z >= -1 &&
-          sc.z <= 1 &&
-          sc.x >= minX &&
-          sc.x <= maxX &&
-          sc.y >= minY &&
-          sc.y <= maxY
-        );
-      });
-      if (hitCorner) selected.push(obj);
-    }
-  }
-
-  return selected;
+  return objects.filter((object) => {
+    if (!isEffectivelyVisible(object)) return false;
+    const bounds = getProjectedBounds(object, camera, width, height);
+    return Boolean(bounds && bounds.maxX >= minX && bounds.minX <= maxX &&
+      bounds.maxY >= minY && bounds.minY <= maxY);
+  });
 }
 
 export function selectInCircle<T extends THREE.Object3D>(
@@ -151,27 +145,16 @@ export function selectInCircle<T extends THREE.Object3D>(
   cy: number,
   radius: number,
 ): T[] {
+  if (![cx, cy, radius].every(Number.isFinite) || radius < 0) return [];
   const r2 = radius * radius;
-  const selected: T[] = [];
-  const box = new THREE.Box3();
-  const center = new THREE.Vector3();
-
-  for (const obj of objects) {
-    if (!obj.visible) continue;
-    obj.updateWorldMatrix(true, false);
-    box.setFromObject(obj);
-    if (box.isEmpty()) {
-      obj.getWorldPosition(center);
-    } else {
-      box.getCenter(center);
-    }
-    const sc = projectToScreen(center, camera, width, height);
-    if (sc.z < -1 || sc.z > 1) continue;
-    const dx = sc.x - cx;
-    const dy = sc.y - cy;
-    if (dx * dx + dy * dy <= r2) {
-      selected.push(obj);
-    }
-  }
-  return selected;
+  return objects.filter((object) => {
+    if (!isEffectivelyVisible(object)) return false;
+    const bounds = getProjectedBounds(object, camera, width, height);
+    if (!bounds) return false;
+    const nearestX = THREE.MathUtils.clamp(cx, bounds.minX, bounds.maxX);
+    const nearestY = THREE.MathUtils.clamp(cy, bounds.minY, bounds.maxY);
+    const dx = nearestX - cx;
+    const dy = nearestY - cy;
+    return dx * dx + dy * dy <= r2;
+  });
 }
