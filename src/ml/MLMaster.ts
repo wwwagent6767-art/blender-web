@@ -1,9 +1,10 @@
 /**
- * Adaptive Rigging Assistant
+ * Clarity-inspired Adaptive Rigging Decision Engine.
  *
- * Learns only from explicit accept/reject feedback. It stores compact,
- * non-identifying rigging signals locally and never uploads scene data.
- * TensorFlow.js is loaded lazily so the editor remains usable if ML is offline.
+ * Deterministic, explainable ranking from explicit user feedback.
+ * Uses cosine similarity, context-weighted nearest neighbours, and
+ * Bayesian smoothing. Feedback stays in IndexedDB on this browser.
+ * No neural network, remote model, CDN import, or external dependency.
  */
 
 export const RIGGING_ACTIONS = [
@@ -42,69 +43,78 @@ export interface RiggingSuggestion {
   action: RiggingAction;
   confidence: number;
   evidenceCount: number;
-  source: 'neural-model' | 'learned-history' | 'starter';
-}
-
-interface Tensor {
-  data(): Promise<Float32Array>;
-  dispose(): void;
-}
-interface TfModel {
-  add(layer: unknown): void;
-  compile(config: Record<string, unknown>): void;
-  fit(xs: Tensor, ys: Tensor, config: Record<string, unknown>): Promise<unknown>;
-  predict(input: Tensor): Tensor;
-  save(path: string): Promise<unknown>;
-  dispose(): void;
-}
-interface TfApi {
-  ready(): Promise<void>;
-  sequential(): TfModel;
-  layers: {
-    dense(config: Record<string, unknown>): unknown;
-  };
-  tensor2d(values: number[][], shape: [number, number]): Tensor;
-  loadLayersModel(path: string): Promise<TfModel>;
-  tidy<T>(fn: () => T): T;
-  io?: { removeModel?(path: string): Promise<unknown> };
+  source: 'context-similarity' | 'learned-history' | 'starter';
 }
 
 const DB_NAME = 'blender-web-adaptive-rigging';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'feedback';
-const MODEL_PATH = 'indexeddb://blender-web-rigging-preferences';
-const TFJS_CDN = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/+esm';
-const MIN_TRAINING_EXAMPLES = 12;
 const MAX_FEEDBACK_RECORDS = 1500;
 const ACTION_INDEX = new Map<RiggingAction, number>(
   RIGGING_ACTIONS.map((action, index) => [action, index]),
 );
 
 let memoryFeedback: RiggingFeedback[] = [];
-let tfPromise: Promise<TfApi> | null = null;
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, Number.isFinite(value) ? value : min));
-}
+const clamp = (value: number, min: number, max: number): number =>
+  Math.max(min, Math.min(max, Number.isFinite(value) ? value : min));
 
-function normalizeContext(context: RiggingContext): number[] {
+/** Clarity-style normalized feature vector for comparable rigging contexts. */
+export function encodeRiggingContext(context: RiggingContext): number[] {
+  const referenceAspect = clamp(context.referenceAspectRatio ?? 0, 0, 8);
+  const rigAspect = clamp(context.rigAspectRatio ?? 0, 0, 8);
+  const aspectDelta = referenceAspect > 0 && rigAspect > 0
+    ? clamp(Math.abs(Math.log(referenceAspect / rigAspect)) / 2, 0, 1)
+    : 0;
   return [
     clamp((context.boneCount ?? 0) / 200, 0, 1),
     clamp((context.jointCount ?? 0) / 200, 0, 1),
     clamp((context.meshComplexity ?? 0) / 100000, 0, 1),
     context.isMirrored ? 1 : 0,
     context.hasExistingRig ? 1 : 0,
-    clamp((context.referenceAspectRatio ?? 0) / 4, 0, 1),
-    clamp((context.rigAspectRatio ?? 0) / 4, 0, 1),
-    context.shapeMismatch ? 1 : 0,
+    clamp(referenceAspect / 4, 0, 1),
+    clamp(rigAspect / 4, 0, 1),
+    context.shapeMismatch || aspectDelta >= 0.12 ? 1 : 0,
+    aspectDelta,
   ];
 }
 
+/** Kept as a stable test/debug API: action one-hot vector + context features. */
 export function encodeRiggingExample(action: RiggingAction, context: RiggingContext): number[] {
   const actionIndex = ACTION_INDEX.get(action);
   if (actionIndex === undefined) throw new Error(`Unsupported rigging action: ${action}`);
-  const oneHot = RIGGING_ACTIONS.map((_, index) => index === actionIndex ? 1 : 0);
-  return [...oneHot, ...normalizeContext(context)];
+  return [
+    ...RIGGING_ACTIONS.map((_, index) => index === actionIndex ? 1 : 0),
+    ...encodeRiggingContext(context),
+  ];
+}
+
+/** Cosine similarity, adapted from Clarity's deterministic vector scoring. */
+export function cosineSimilarity(a: number[], b: number[]): number {
+  const length = Math.min(a.length, b.length);
+  if (length === 0) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < length; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  if (normA === 0 && normB === 0) return 1;
+  if (normA === 0 || normB === 0) return 0;
+  return clamp(dot / (Math.sqrt(normA) * Math.sqrt(normB)), -1, 1);
+}
+
+/** Blend cosine and normalized Euclidean distance to avoid magnitude-only matches. */
+export function contextSimilarity(a: RiggingContext, b: RiggingContext): number {
+  const av = encodeRiggingContext(a);
+  const bv = encodeRiggingContext(b);
+  const cosine = (cosineSimilarity(av, bv) + 1) / 2;
+  let squaredDistance = 0;
+  for (let i = 0; i < av.length; i++) squaredDistance += (av[i] - bv[i]) ** 2;
+  const euclidean = 1 - Math.sqrt(squaredDistance / av.length);
+  return clamp(cosine * 0.55 + euclidean * 0.45, 0, 1);
 }
 
 function openDatabase(): Promise<IDBDatabase | null> {
@@ -125,9 +135,7 @@ function openDatabase(): Promise<IDBDatabase | null> {
 
 async function saveFeedback(record: RiggingFeedback): Promise<void> {
   memoryFeedback.push(record);
-  if (memoryFeedback.length > MAX_FEEDBACK_RECORDS) {
-    memoryFeedback = memoryFeedback.slice(-MAX_FEEDBACK_RECORDS);
-  }
+  memoryFeedback = memoryFeedback.slice(-MAX_FEEDBACK_RECORDS);
   const db = await openDatabase();
   if (!db) return;
   await new Promise<void>((resolve) => {
@@ -135,6 +143,7 @@ async function saveFeedback(record: RiggingFeedback): Promise<void> {
     transaction.objectStore(STORE_NAME).add(record);
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => resolve();
+    transaction.onabort = () => resolve();
   });
   db.close();
 }
@@ -145,11 +154,11 @@ async function readFeedback(): Promise<RiggingFeedback[]> {
   const records = await new Promise<RiggingFeedback[]>((resolve) => {
     const request = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).getAll();
     request.onsuccess = () => resolve(request.result as RiggingFeedback[]);
-    request.onerror = () => resolve([]);
+    request.onerror = () => resolve([...memoryFeedback]);
   });
   db.close();
   memoryFeedback = records.slice(-MAX_FEEDBACK_RECORDS);
-  return memoryFeedback;
+  return [...memoryFeedback];
 }
 
 async function clearFeedback(): Promise<void> {
@@ -161,35 +170,24 @@ async function clearFeedback(): Promise<void> {
     transaction.objectStore(STORE_NAME).clear();
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => resolve();
+    transaction.onabort = () => resolve();
   });
   db.close();
 }
 
-async function loadTensorFlow(): Promise<TfApi> {
-  if (!tfPromise) {
-    tfPromise = (async () => {
-      const module = await import(/* @vite-ignore */ TFJS_CDN) as unknown as TfApi;
-      await module.ready();
-      return module;
-    })().catch((error) => {
-      tfPromise = null;
-      throw new Error(`TensorFlow.js could not be loaded: ${String(error)}`);
-    });
-  }
-  return tfPromise;
-}
-
 export class MLMaster {
-  private model: TfModel | null = null;
-  private training = false;
-
-  /** Save a label only when the user explicitly accepts or rejects a suggestion. */
+  /** Persist only explicit Useful / Not useful feedback. */
   async recordFeedback(
     action: RiggingAction,
     accepted: boolean,
     context: RiggingContext = {},
   ): Promise<void> {
-    await saveFeedback({ action, accepted, context: { ...context }, createdAt: Date.now() });
+    await saveFeedback({
+      action,
+      accepted,
+      context: { ...context },
+      createdAt: Date.now(),
+    });
   }
 
   async recordDefaultSystemFeedback(accepted: boolean, context: RiggingContext = {}): Promise<void> {
@@ -200,124 +198,65 @@ export class MLMaster {
     return (await readFeedback()).length;
   }
 
-  async getSuggestions(
-    context: RiggingContext = {},
-    limit = 3,
-  ): Promise<RiggingSuggestion[]> {
+  async getSuggestions(context: RiggingContext = {}, limit = 3): Promise<RiggingSuggestion[]> {
     const records = await readFeedback();
-    const byAction = new Map<RiggingAction, { accepted: number; rejected: number }>();
-    for (const action of RIGGING_ACTIONS) byAction.set(action, { accepted: 0, rejected: 0 });
-    for (const record of records) {
-      const count = byAction.get(record.action);
-      if (!count) continue;
-      if (record.accepted) count.accepted++;
-      else count.rejected++;
-    }
-
-    let model: TfModel | null = null;
-    try {
-      if (records.length >= MIN_TRAINING_EXAMPLES) model = await this.getModel(false);
-    } catch {
-      // History-based suggestions remain available when the model or network is unavailable.
-    }
-
-    const suggestions: RiggingSuggestion[] = [];
-    for (const action of RIGGING_ACTIONS) {
-      const counts = byAction.get(action)!;
-      const total = counts.accepted + counts.rejected;
-      const historyScore = (counts.accepted + 1) / (total + 2);
-      let confidence = total === 0 ? 0 : historyScore;
-      let source: RiggingSuggestion['source'] = total === 0 ? 'starter' : 'learned-history';
-
-      if (model && total > 0) {
-        const tf = await loadTensorFlow();
-        const input = tf.tensor2d([encodeRiggingExample(action, context)], [1, RIGGING_ACTIONS.length + 8]);
-        const output = model.predict(input);
-        try {
-          const values = await output.data();
-          confidence = clamp(values[0] * 0.75 + historyScore * 0.25, 0, 1);
-          source = 'neural-model';
-        } finally {
-          input.dispose();
-          output.dispose();
-        }
+    const suggestions = RIGGING_ACTIONS.map((action): RiggingSuggestion => {
+      const actionRecords = records.filter((record) => record.action === action);
+      const accepted = actionRecords.filter((record) => record.accepted).length;
+      const total = actionRecords.length;
+      if (total === 0) {
+        return { action, confidence: 0.5, evidenceCount: 0, source: 'starter' };
       }
-      suggestions.push({ action, confidence, evidenceCount: total, source });
-    }
+
+      // Global Bayesian prior prevents tiny feedback samples from dominating.
+      const globalRate = (accepted + 2) / (total + 4);
+      // Context-weighted nearest neighbours: the closest 12 examples matter most.
+      const neighbours = actionRecords
+        .map((record) => ({
+          accepted: record.accepted,
+          similarity: contextSimilarity(context, record.context),
+        }))
+        .sort((a, b) => b.similarity - a.similarity)
+        .slice(0, 12);
+      let weightedAccepted = 0;
+      let weightTotal = 0;
+      for (const neighbour of neighbours) {
+        const weight = neighbour.similarity ** 2;
+        weightedAccepted += weight * (neighbour.accepted ? 1 : 0);
+        weightTotal += weight;
+      }
+      const localRate = weightTotal > 0
+        ? (weightedAccepted + 1) / (weightTotal + 2)
+        : globalRate;
+      const confidence = clamp(globalRate * 0.35 + localRate * 0.65, 0, 1);
+      const source = neighbours.some((item) => item.similarity >= 0.65)
+        ? 'context-similarity'
+        : 'learned-history';
+      return { action, confidence, evidenceCount: total, source };
+    });
 
     return suggestions
-      .sort((a, b) => b.confidence - a.confidence)
-      .slice(0, clamp(limit, 1, RIGGING_ACTIONS.length));
+      .sort((a, b) => b.confidence - a.confidence || a.action.localeCompare(b.action))
+      .slice(0, Math.round(clamp(limit, 1, RIGGING_ACTIONS.length)));
   }
 
-  /** Train only after enough explicit feedback exists; never trains on raw clicks. */
+  /**
+   * Legacy UI compatibility. There is no neural training step: rankings are
+   * recalculated deterministically from feedback whenever suggestions are read.
+   */
   async train(): Promise<{ trained: boolean; examples: number; reason?: string }> {
-    if (this.training) return { trained: false, examples: await this.getFeedbackCount(), reason: 'Training is already running.' };
-    const records = await readFeedback();
-    const positive = records.filter((record) => record.accepted).length;
-    const negative = records.length - positive;
-    if (records.length < MIN_TRAINING_EXAMPLES || positive === 0 || negative === 0) {
-      return {
-        trained: false,
-        examples: records.length,
-        reason: `Need at least ${MIN_TRAINING_EXAMPLES} explicit examples, including both accepted and rejected suggestions.`,
-      };
-    }
-
-    this.training = true;
-    try {
-      const tf = await loadTensorFlow();
-      const model = await this.getModel(true);
-      if (!model) throw new Error('TensorFlow.js model could not be initialized.');
-      const xsValues = records.map((record) => encodeRiggingExample(record.action, record.context));
-      const ysValues = records.map((record) => [record.accepted ? 1 : 0]);
-      const xs = tf.tensor2d(xsValues, [xsValues.length, RIGGING_ACTIONS.length + 5]);
-      const ys = tf.tensor2d(ysValues, [ysValues.length, 1]);
-      try {
-        await model.fit(xs, ys, {
-          epochs: 12,
-          batchSize: Math.min(16, xsValues.length),
-          shuffle: true,
-          verbose: 0,
-        });
-        if (typeof indexedDB !== 'undefined') await model.save(MODEL_PATH);
-      } finally {
-        xs.dispose();
-        ys.dispose();
-      }
-      return { trained: true, examples: records.length };
-    } finally {
-      this.training = false;
-    }
+    const examples = await this.getFeedbackCount();
+    return {
+      trained: examples > 0,
+      examples,
+      reason: examples > 0
+        ? 'Deterministic similarity and feedback scores are recalculated automatically; no neural model is trained.'
+        : 'Add explicit feedback before recalculating adaptive rankings.',
+    };
   }
 
   async reset(): Promise<void> {
-    this.model?.dispose();
-    this.model = null;
     await clearFeedback();
-    try {
-      const tf = await loadTensorFlow();
-      await tf.io?.removeModel?.(MODEL_PATH);
-    } catch {
-      // Resetting local history must still succeed if TensorFlow.js is offline.
-    }
-  }
-
-  private async getModel(create: boolean): Promise<TfModel | null> {
-    if (this.model) return this.model;
-    const tf = await loadTensorFlow();
-    try {
-      this.model = await tf.loadLayersModel(MODEL_PATH);
-      return this.model;
-    } catch {
-      if (!create) return null;
-    }
-    const model = tf.sequential();
-    model.add(tf.layers.dense({ inputShape: [RIGGING_ACTIONS.length + 5], units: 12, activation: 'relu' }));
-    model.add(tf.layers.dense({ units: 1, activation: 'sigmoid' }));
-    model.compile({ optimizer: 'adam', loss: 'binaryCrossentropy', metrics: ['accuracy'] });
-    this.model = model;
-    return model;
   }
 }
 
