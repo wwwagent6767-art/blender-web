@@ -92,7 +92,8 @@ export default function App() {
   const [meshParts,setMeshParts]=useState<{name:string;position:THREE.Vector3}[]>([]);
   const [showShapePalette,setShowShapePalette]=useState(true);
   const [shapeCategory,setShapeCategory]=useState<'2d'|'3d'>('2d');
-  const [customShapeType,setCustomShapeType]=useState<'prism'|'pyramid'|'frustum'>('prism');
+  type CustomShapeType = 'prism'|'pyramid'|'frustum'|'cylinder'|'cone'|'truncatedCone'|'triangularPrism'|'hexagonalPrism'|'pentagonalPyramid'|'octagonalPyramid'|'bipyramid'|'hollowPrism'|'dome';
+  const [customShapeType,setCustomShapeType]=useState<CustomShapeType>('prism');
   const [customSides,setCustomSides]=useState(6);
   const [customLength,setCustomLength]=useState(2);
   const [customBreadth,setCustomBreadth]=useState(2);
@@ -643,8 +644,56 @@ export default function App() {
     const length=Math.max(.1,Math.min(50,customLength));
     const breadth=Math.max(.1,Math.min(50,customBreadth));
     const height=Math.max(.1,Math.min(50,customHeight));
-    const topRadius = customShapeType === 'pyramid' ? 0 : customShapeType === 'frustum' ? 0.58 : 1;
-    const geometry=new THREE.CylinderGeometry(topRadius,1,1,sides,1,false);
+    let geometry:THREE.BufferGeometry;
+    let typeLabel='Prism';
+    const polygonPrism=['prism','triangularPrism','hexagonalPrism'].includes(customShapeType);
+    const polygonPyramid=['pyramid','pentagonalPyramid','octagonalPyramid'].includes(customShapeType);
+    if(customShapeType==='bipyramid'){
+      const upper=new THREE.ConeGeometry(1,.5,sides,1);
+      upper.translate(0,.25,0);
+      const lower=new THREE.ConeGeometry(1,.5,sides,1);
+      lower.rotateZ(Math.PI);
+      lower.translate(0,-.25,0);
+      geometry=BufferGeometryUtils.mergeGeometries([upper,lower],false) || upper;
+      if(geometry!==upper)upper.dispose();
+      lower.dispose();
+      typeLabel='Bipyramid';
+    }else if(customShapeType==='dome'){
+      geometry=new THREE.SphereGeometry(1,sides,Math.max(4,Math.ceil(sides/2)),0,Math.PI*2,0,Math.PI/2);
+      geometry.translate(0,-.5,0);
+      typeLabel='Dome';
+    }else if(customShapeType==='hollowPrism'){
+      const outer=new THREE.Shape();
+      const inner=new THREE.Path();
+      for(let i=0;i<sides;i++){
+        const a=-Math.PI/2+i*Math.PI*2/sides,x=Math.cos(a)*.68,y=Math.sin(a)*.68;
+        if(i===0)outer.moveTo(x,y);else outer.lineTo(x,y);
+      }
+      outer.closePath();
+      for(let i=sides-1;i>=0;i--){
+        const a=-Math.PI/2+i*Math.PI*2/sides,x=Math.cos(a)*.32,y=Math.sin(a)*.32;
+        if(i===sides-1)inner.moveTo(x,y);else inner.lineTo(x,y);
+      }
+      inner.closePath();
+      outer.holes.push(inner);
+      geometry=new THREE.ExtrudeGeometry(outer,{depth:1,bevelEnabled:false,curveSegments:1});
+      geometry.rotateX(-Math.PI/2);
+      geometry.translate(0,-.5,0);
+      typeLabel='Hollow Prism';
+    }else{
+      const topRadius=(customShapeType==='pyramid'||customShapeType==='cone'||polygonPyramid)?0:
+        (customShapeType==='frustum'||customShapeType==='truncatedCone')?.58:1;
+      geometry=new THREE.CylinderGeometry(topRadius,1,1,sides,1,false);
+      typeLabel=customShapeType==='pyramid'?'Pyramid':
+        customShapeType==='frustum'?'Frustum':
+        customShapeType==='cylinder'?'Cylinder':
+        customShapeType==='cone'?'Cone':
+        customShapeType==='truncatedCone'?'Truncated Cone':
+        customShapeType==='triangularPrism'?'Triangular Prism':
+        customShapeType==='hexagonalPrism'?'Hexagonal Prism':
+        customShapeType==='pentagonalPyramid'?'Pentagonal Pyramid':
+        customShapeType==='octagonalPyramid'?'Octagonal Pyramid':'Prism';
+    }
     geometry.scale(length/2,height,breadth/2);
     geometry.rotateY(THREE.MathUtils.degToRad(customRotation));
     geometry.computeVertexNormals();
@@ -652,8 +701,7 @@ export default function App() {
     geometry.computeBoundingSphere();
     const material=new THREE.MeshStandardMaterial({color:customColor,roughness:.48,metalness:.08,flatShading:!customSmooth});
     const mesh=new THREE.Mesh(geometry,material);
-    const typeLabel=customShapeType==='prism'?'Prism':customShapeType==='pyramid'?'Pyramid':'Frustum';
-    mesh.name=`Custom ${typeLabel} ${sides}-Side ${objectsRef.current.length+1}`;
+    mesh.name=`Custom ${typeLabel} ${sides}-Detail ${objectsRef.current.length+1}`;
     mesh.castShadow=true;
     mesh.receiveShadow=true;
     if(wireframeRef.current){const lines=new THREE.LineSegments(new THREE.EdgesGeometry(geometry),new THREE.LineBasicMaterial({color:0x9ed8ff,transparent:true,opacity:.8}));lines.name='__mesh_wireframe';mesh.add(lines);}
@@ -667,7 +715,13 @@ export default function App() {
     setPosition({x:mesh.position.x,y:mesh.position.y,z:mesh.position.z});
     setInspector({length:Number(size.x.toFixed(3)),breadth:Number(size.z.toFixed(3)),height:Number(size.y.toFixed(3)),opacity:1,color:customColor});
     setObjectCount(objectsRef.current.length);
-    setStatus(`Created ${mesh.name} · ${customShapeType==='pyramid'?sides+1:sides+2} faces`);
+    const faceCount=customShapeType==='bipyramid'?sides*2:
+      customShapeType==='dome'?sides*Math.max(2,Math.ceil(sides/2)):
+      polygonPyramid||customShapeType==='cone'?sides+1:
+      customShapeType==='hollowPrism'?sides*4:
+      sides+2;
+    const triangleCount=geometry.index?geometry.index.count/3:geometry.getAttribute('position').count/3;
+    setStatus(`Created ${mesh.name} · ${faceCount} surfaces · ${Math.round(triangleCount)} triangles`);
   };
 
   const finishPolygon = () => {
@@ -1181,11 +1235,22 @@ export default function App() {
             <div className="shape-grid">{(shapeCategory==='2d'?SHAPES_2D:SHAPES_3D).map((item) => <button key={item.id} title={item.label} className={'shape-button ' + (shape === item.id ? 'chosen' : '')} onClick={() => { setShape(item.id); shapeRef.current = item.id; chooseTool('add'); }}><strong>{item.icon}</strong><span>{item.label}</span></button>)}</div>
           </div>}
           <div className="custom-shape-builder">
-            <div className="custom-builder-heading"><strong>CUSTOM SHAPE</strong><span>PARAMETRIC</span></div>
-            <p className="custom-builder-hint">Build a solid from a regular polygon profile. No manual vertex placement required.</p>
-            <label className="control-label">Construction type<select value={customShapeType} onChange={event=>setCustomShapeType(event.target.value as 'prism'|'pyramid'|'frustum')}><option value="prism">Prism · flat top</option><option value="pyramid">Pyramid · pointed top</option><option value="frustum">Frustum · tapered top</option></select></label>
-            <div className="custom-side-control"><label className="control-label">Polygon sides <strong>{customSides}</strong></label><input type="range" min="3" max="32" step="1" value={customSides} onChange={event=>setCustomSides(Number(event.target.value))}/><div className="custom-side-scale"><span>3 · Triangle</span><span>32 · Round</span></div></div>
-            <div className="custom-face-count"><span>Generated faces</span><strong>{customShapeType==='pyramid'?customSides+1:customSides+2}</strong><small>{customShapeType==='pyramid'?'side triangles + base':'side panels + top + base'}</small></div>
+            <div className="custom-builder-heading"><strong>CUSTOM SHAPE BUILDER</strong><span>PARAMETRIC</span></div>
+            <p className="custom-builder-hint">Choose a solid type first. Its geometry controls then show the relevant sides or triangle detail.</p>
+            <label className="control-label">Prebuilt nature / solid type<select value={customShapeType} onChange={event=>{
+              const next=event.target.value as CustomShapeType;
+              setCustomShapeType(next);
+              if(next==='triangularPrism')setCustomSides(3);
+              else if(next==='hexagonalPrism')setCustomSides(6);
+              else if(next==='pentagonalPyramid')setCustomSides(5);
+              else if(next==='octagonalPyramid')setCustomSides(8);
+            }}>
+              <optgroup label="Core solids"><option value="prism">Prism</option><option value="pyramid">Pyramid</option><option value="frustum">Frustum</option></optgroup>
+              <optgroup label="Round solids"><option value="cylinder">Cylinder</option><option value="cone">Cone</option><option value="truncatedCone">Truncated Cone</option><option value="dome">Dome</option></optgroup>
+              <optgroup label="Polygon solids"><option value="triangularPrism">Triangular Prism</option><option value="hexagonalPrism">Hexagonal Prism</option><option value="pentagonalPyramid">Pentagonal Pyramid</option><option value="octagonalPyramid">Octagonal Pyramid</option><option value="bipyramid">Bipyramid</option><option value="hollowPrism">Hollow Prism</option></optgroup>
+            </select></label>
+            <div className="custom-side-control"><label className="control-label">{customShapeType==='bipyramid'||customShapeType==='dome'?'Radial triangle segments':'Number of sides'} <strong>{customSides}</strong></label><input type="range" min="3" max="32" step="1" value={customSides} onChange={event=>setCustomSides(Number(event.target.value))}/><div className="custom-side-scale"><span>3 · Low detail</span><span>32 · High detail</span></div></div>
+            <div className="custom-face-count"><span>Estimated surface faces</span><strong>{customShapeType==='bipyramid'?customSides*2:customShapeType==='dome'?customSides*Math.max(2,Math.ceil(customSides/2)):['pyramid','cone','pentagonalPyramid','octagonalPyramid'].includes(customShapeType)?customSides+1:customShapeType==='hollowPrism'?customSides*4:customSides+2}</strong><small>Triangle count is calculated from the generated mesh</small></div>
             <div className="custom-dimension-grid">
               <label>Length<input type="number" min="0.1" max="50" step="0.1" value={customLength} onChange={event=>setCustomLength(Number(event.target.value))}/></label>
               <label>Breadth<input type="number" min="0.1" max="50" step="0.1" value={customBreadth} onChange={event=>setCustomBreadth(Number(event.target.value))}/></label>
@@ -1194,7 +1259,7 @@ export default function App() {
             <label className="control-label">Base rotation <strong>{customRotation}°</strong></label><input type="range" min="0" max="360" step="1" value={customRotation} onChange={event=>setCustomRotation(Number(event.target.value))}/>
             <div className="custom-material-row"><label>Object color<input type="color" value={customColor} onChange={event=>setCustomColor(event.target.value)}/></label><label className="custom-smooth-toggle"><input type="checkbox" checked={customSmooth} onChange={event=>setCustomSmooth(event.target.checked)}/> Smooth shading</label></div>
             <button className="model-action custom-create-button" onClick={createCustomShape}>＋ Create Custom Shape</button>
-            <p className="custom-builder-footnote">Creates and selects a new solid at the stage origin. You can then move, resize, duplicate or export it.</p>
+            <p className="custom-builder-footnote">Creates and selects a new solid at the stage origin. Surface count is an estimate for curved solids; triangle count is measured from the actual geometry.</p>
           </div>
           <div className="panel-divider" />
           <div className="panel-heading">PAINT & DRAW <span>03</span></div>
