@@ -14,6 +14,7 @@ export const RIGGING_ACTIONS = [
   'mirror-rig',
   'apply-constraints',
   'organize-hierarchy',
+  'default-rigging-system',
 ] as const;
 
 export type RiggingAction = (typeof RIGGING_ACTIONS)[number];
@@ -24,6 +25,9 @@ export interface RiggingContext {
   meshComplexity?: number;
   isMirrored?: boolean;
   hasExistingRig?: boolean;
+  referenceAspectRatio?: number;
+  rigAspectRatio?: number;
+  shapeMismatch?: boolean;
 }
 
 export interface RiggingFeedback {
@@ -89,6 +93,9 @@ function normalizeContext(context: RiggingContext): number[] {
     clamp((context.meshComplexity ?? 0) / 100000, 0, 1),
     context.isMirrored ? 1 : 0,
     context.hasExistingRig ? 1 : 0,
+    clamp((context.referenceAspectRatio ?? 1) / 4, 0, 1),
+    clamp((context.rigAspectRatio ?? 1) / 4, 0, 1),
+    context.shapeMismatch ? 1 : 0,
   ];
 }
 
@@ -184,6 +191,10 @@ export class MLMaster {
     await saveFeedback({ action, accepted, context: { ...context }, createdAt: Date.now() });
   }
 
+  async recordDefaultSystemFeedback(accepted: boolean, context: RiggingContext = {}): Promise<void> {
+    await this.recordFeedback('default-rigging-system', accepted, context);
+  }
+
   async getFeedbackCount(): Promise<number> {
     return (await readFeedback()).length;
   }
@@ -219,7 +230,7 @@ export class MLMaster {
 
       if (model && total > 0) {
         const tf = await loadTensorFlow();
-        const input = tf.tensor2d([encodeRiggingExample(action, context)], [1, RIGGING_ACTIONS.length + 5]);
+        const input = tf.tensor2d([encodeRiggingExample(action, context)], [1, RIGGING_ACTIONS.length + 8]);
         const output = model.predict(input);
         try {
           const values = await output.data();
