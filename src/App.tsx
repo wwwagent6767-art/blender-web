@@ -483,6 +483,8 @@ export default function App() {
   const applyReferenceImageToSelectedSurface = useCallback(() => {
     const mesh = selectedRef.current; const reference = referenceImage; const hit = lastSurfaceHit;
     if (!mesh || ! reference || !hit || hit.objectId !== mesh.uuid || !hit.localNormal) { setStatus('Select the target mesh and click its surface before applying the reference image.'); return; }
+    const localNormalTuple = hit.localNormal;
+    const worldNormalTuple = hit.worldNormal;
     const image = new Image();
     image.onload = () => {
       try {
@@ -496,7 +498,7 @@ export default function App() {
         const material = new THREE.MeshStandardMaterial({ map: texture, transparent: true, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -4, depthWrite: false });
         mesh.updateMatrixWorld(true);
         const worldPoint = new THREE.Vector3(...hit.worldPosition);
-        const worldNormal = hit.worldNormal ? new THREE.Vector3(...hit.worldNormal).normalize() : new THREE.Vector3(...hit.localNormal).transformDirection(mesh.matrixWorld).normalize();
+        const worldNormal = worldNormalTuple ? new THREE.Vector3(...worldNormalTuple).normalize() : new THREE.Vector3(...localNormalTuple).transformDirection(mesh.matrixWorld).normalize();
         const orientation = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), worldNormal));
         const bounds = mesh.geometry.boundingBox?.clone() ?? new THREE.Box3().setFromBufferAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute);
         const extent = bounds.getSize(new THREE.Vector3()); const span = Math.max(extent.x, extent.y, extent.z, 0.1) * 0.72;
