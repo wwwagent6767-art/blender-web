@@ -73,6 +73,7 @@ import { addModifier, applyModifier, getModifiers, moveModifier, removeModifier,
 import { setOriginToCenterOfMass, setOriginToCursor, setOriginToGeometry } from './editor/originOps';
 import { SurfaceInteractionTracker, type SurfaceHitRecord } from './editor/surfaceTracker';
 import { analyzeReferenceImage, matchReferenceToSurface, SurfaceRigApplier, type ReferenceImageAnalysis, type SurfaceMatch, type RigFitResult, type SurfaceRig } from './editor/referenceRig';
+import { planReferenceImageForMeshPart } from './editor/referenceImageProjection';
 import { adaptiveRiggingAssistant, type RiggingAction, type RiggingSuggestion, type RiggingContext } from './ml/MLMaster';
 
 type ShapeKind = 'rectangle' | 'square' | 'circle' | 'ellipse' | 'triangle' | 'rightTriangle' | 'diamond' | 'pentagon' | 'hexagon' | 'octagon' | 'star' | 'arrow' | 'box' | 'sphere' | 'cylinder' | 'cone' | 'triangularPrism' | 'squarePyramid' | 'tetrahedron' | 'octahedron' | 'dodecahedron' | 'capsule';
@@ -485,38 +486,74 @@ export default function App() {
 
   const applyReferenceImageToSelectedSurface = useCallback(() => {
     const mesh = selectedRef.current; const reference = referenceImage; const hit = lastSurfaceHit;
-    if (!mesh || ! reference || !hit || hit.objectId !== mesh.uuid || !hit.localNormal) { setStatus('Select the target mesh and click its surface before applying the reference image.'); return; }
-    const localNormalTuple = hit.localNormal;
-    const worldNormalTuple = hit.worldNormal;
+    if (!mesh || !reference || !hit || hit.objectId !== mesh.uuid || !hit.localNormal) {
+      setStatus('Select one model part, click that part, then choose a reference image.');
+      return;
+    }
     const image = new Image();
     image.onload = () => {
+      let decalGeometry: THREE.BufferGeometry | null = null;
+      let texture: THREE.CanvasTexture | null = null;
+      let material: THREE.MeshStandardMaterial | null = null;
       try {
-        const crop = rigFitResult?.referenceCrop ?? { u0: 0, v0: 0, u1: 1, v1: 1 };
+        mesh.updateMatrixWorld(true);
+        const worldPoint = new THREE.Vector3(...hit.worldPosition);
+        const worldNormal = hit.worldNormal
+          ? new THREE.Vector3(...hit.worldNormal).normalize()
+          : new THREE.Vector3(...hit.localNormal).transformDirection(mesh.matrixWorld).normalize();
+        const plan = planReferenceImageForMeshPart(mesh, worldPoint, worldNormal, image.naturalWidth, image.naturalHeight);
+        const crop = plan.crop;
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(image.naturalWidth * (crop.u1 - crop.u0)));
         canvas.height = Math.max(1, Math.round(image.naturalHeight * (crop.v1 - crop.v0)));
-        const context = canvas.getContext('2d'); if (!context) throw new Error('Reference texture canvas is unavailable.');
-        context.drawImage(image, image.naturalWidth * crop.u0, image.naturalHeight * crop.v0, image.naturalWidth * (crop.u1 - crop.u0), image.naturalHeight * (crop.v1 - crop.v0), 0, 0, canvas.width, canvas.height);
-        const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace; texture.anisotropy = rendererRef.current?.capabilities.getMaxAnisotropy() ?? 1;
-        const material = new THREE.MeshStandardMaterial({ map: texture, transparent: true, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -4, depthWrite: false });
-        mesh.updateMatrixWorld(true);
-        const worldPoint = new THREE.Vector3(...hit.worldPosition);
-        const worldNormal = worldNormalTuple ? new THREE.Vector3(...worldNormalTuple).normalize() : new THREE.Vector3(...localNormalTuple).transformDirection(mesh.matrixWorld).normalize();
-        const orientation = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), worldNormal));
-        const bounds = mesh.geometry.boundingBox?.clone() ?? new THREE.Box3().setFromBufferAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute);
-        const extent = bounds.getSize(new THREE.Vector3()); const span = Math.max(extent.x, extent.y, extent.z, 0.1) * 0.72;
-        const aspect = Math.max(0.1, canvas.width / Math.max(1, canvas.height));
-        const decalGeometry = new DecalGeometry(mesh, worldPoint, orientation, new THREE.Vector3(span, span / aspect, Math.max(span, span / aspect) * 0.22));
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Reference texture canvas is unavailable.');
+        context.drawImage(image, image.naturalWidth * crop.u0, image.naturalHeight * crop.v0,
+          image.naturalWidth * (crop.u1 - crop.u0), image.naturalHeight * (crop.v1 - crop.v0),
+          0, 0, canvas.width, canvas.height);
+        texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.anisotropy = rendererRef.current?.capabilities.getMaxAnisotropy() ?? 1;
+        material = new THREE.MeshStandardMaterial({
+          map: texture, transparent: true, roughness: 1, metalness: 0,
+          polygonOffset: true, polygonOffsetFactor: -4, depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        decalGeometry = new DecalGeometry(mesh, plan.position, plan.orientation, plan.size);
         decalGeometry.applyMatrix4(mesh.matrixWorld.clone().invert());
-        const old = mesh.getObjectByName('__reference_image_decal');
-        if (old) { mesh.remove(old); old.traverse(node => { if (node instanceof THREE.Mesh) { node.geometry.dispose(); const materials = Array.isArray(node.material) ? node.material : [node.material]; materials.forEach(item => item.dispose()); } }); }
-        const decal = new THREE.Mesh(decalGeometry, material); decal.name = '__reference_image_decal'; decal.renderOrder = 20; mesh.add(decal);
-        mesh.userData.referenceImageApplied = true; mesh.userData.referenceImageName = reference.name;
-        setStatus('Reference image applied to selected surface: ' + reference.name);
-      } catch (error) { setStatus(error instanceof Error ? error.message : 'Reference image application failed.'); }
+        const previous = mesh.getObjectByName('__reference_image_decal');
+        if (previous) {
+          mesh.remove(previous);
+          previous.traverse(node => {
+            if (node instanceof THREE.Mesh) {
+              node.geometry.dispose();
+              const materials = Array.isArray(node.material) ? node.material : [node.material];
+              materials.forEach(item => item.dispose());
+            }
+          });
+        }
+        const decal = new THREE.Mesh(decalGeometry, material);
+        decal.name = '__reference_image_decal';
+        decal.renderOrder = 20;
+        mesh.add(decal);
+        mesh.userData.referenceImageApplied = true;
+        mesh.userData.referenceImageName = reference.name;
+        mesh.userData.referenceImageScope = 'selected-mesh-part';
+        mesh.userData.referenceImageCrop = crop;
+        decalGeometry = null;
+        texture = null;
+        material = null;
+        setStatus('Reference image applied across selected part: ' + reference.name);
+      } catch (error) {
+        decalGeometry?.dispose();
+        texture?.dispose();
+        material?.dispose();
+        setStatus(error instanceof Error ? error.message : 'Reference image application failed.');
+      }
     };
-    image.onerror = () => setStatus('Could not decode the selected reference image.'); image.src = reference.dataUrl;
-  }, [referenceImage, lastSurfaceHit, rigFitResult]);
+    image.onerror = () => setStatus('Could not decode the selected reference image.');
+    image.src = reference.dataUrl;
+  }, [referenceImage, lastSurfaceHit]);
   useEffect(() => { toolRef.current = tool; }, [tool]);
   useEffect(() => { shapeRef.current = shape; }, [shape]);
   useEffect(() => { colorRef.current = color; }, [color]);
@@ -3141,9 +3178,9 @@ export default function App() {
                </div>}
                {referenceImage && <div className="reference-apply-prompt">
                  <strong>Reference image available</strong>
-                 <span>Apply the reference to the last clicked surface on the selected mesh?</span>
+                 <span>Apply the image across the selected model part only. The projection is fitted to that part's bounds.</span>
                  <div><button onClick={applyReferenceImageToSelectedSurface} disabled={!lastSurfaceHit || !selectedRef.current}>Apply image</button><button onClick={() => setStatus('Reference image application skipped')}>No</button></div>
-                 <small>The image is projected as a surface decal. The calculated crop is used when a shape mismatch is detected.</small>
+                 <small>Only the selected mesh part is affected. The image is center-cropped to fit the part's projected bounds without stretching.</small>
                </div>}
                {selectedName !== 'Nothing selected' && !isTextSelected && <div className="reference-apply-prompt">
                  <strong>ANATOMICAL RIG GENERATION</strong>
