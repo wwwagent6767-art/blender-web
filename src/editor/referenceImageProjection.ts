@@ -20,6 +20,7 @@ export function planReferenceImageForMeshPart(
   worldNormal: THREE.Vector3,
   imageWidth: number,
   imageHeight: number,
+  surfacePoint?: THREE.Vector3,
 ): ReferenceImagePartProjection {
   if (!Number.isFinite(imageWidth) || imageWidth <= 0 || !Number.isFinite(imageHeight) || imageHeight <= 0) {
     throw new Error('Reference image has invalid dimensions.');
@@ -50,16 +51,24 @@ export function planReferenceImageForMeshPart(
   const project = (point: THREE.Vector3, axis: THREE.Vector3) => point.dot(axis);
   const xValues = worldCorners.map(point => project(point, xAxis));
   const yValues = worldCorners.map(point => project(point, yAxis));
-  const zValues = worldCorners.map(point => project(point, zAxis));
   const minX = Math.min(...xValues), maxX = Math.max(...xValues);
   const minY = Math.min(...yValues), maxY = Math.max(...yValues);
-  const minZ = Math.min(...zValues), maxZ = Math.max(...zValues);
+  const minZ = Math.min(...worldCorners.map(point => project(point, zAxis)));
+  const maxZ = Math.max(...worldCorners.map(point => project(point, zAxis)));
   const width = Math.max(1e-4, maxX - minX);
   const height = Math.max(1e-4, maxY - minY);
-  const depth = Math.max(0.02, maxZ - minZ + Math.max(width, height) * 0.04);
   const center = xAxis.clone().multiplyScalar((minX + maxX) * 0.5)
     .addScaledVector(yAxis, (minY + maxY) * 0.5)
     .addScaledVector(zAxis, (minZ + maxZ) * 0.5);
+  // Anchor the projection to the tracked face plane, not the mesh's volume centre.
+  // A volume-centred decal misses the front face of a cube, making Apply appear inert.
+  if (surfacePoint) {
+    const facePlane = surfacePoint.dot(zAxis);
+    center.addScaledVector(zAxis, facePlane - center.dot(zAxis));
+  }
+  const depth = surfacePoint
+    ? Math.max(0.02, Math.max(width, height) * 0.04)
+    : Math.max(0.02, maxZ - minZ + Math.max(width, height) * 0.04);
   const projectedAspect = width / height;
   const imageAspect = imageWidth / imageHeight;
   const crop = getCenteredReferenceCrop(imageAspect, projectedAspect);
