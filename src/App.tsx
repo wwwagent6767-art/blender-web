@@ -1598,6 +1598,7 @@ export default function App() {
         addSegment(side * 0.24, 1.66, 0, side * 0.43, 1.34, 0, 0.045);
         addEllipsoid(side * 0.43, 1.34, 0, 0.05, 0.05, 0.05);
         addSegment(side * 0.43, 1.34, 0, side * 0.52, 1.02, 0, 0.035, 0.03);
+        activePart = side < 0 ? 'Left Hand' : 'Right Hand';
         addEllipsoid(side * 0.53, 0.96, 0, 0.045, 0.09, 0.035);
         for (let finger = 0; finger < 4; finger++) {
           const x = side * (0.5 + finger * 0.022);
@@ -1632,7 +1633,9 @@ export default function App() {
       activePart = 'Right Arm';
       addSegment(0.27, 1.68, 0, 0.4, 1.32, 0, 0.095, 0.075);
       addSegment(0.4, 1.32, 0, 0.43, 0.98, 0, 0.07, 0.06);
+      activePart = 'Left Hand';
       addEllipsoid(-0.43, 0.92, 0.015, 0.075, 0.12, 0.065);
+      activePart = 'Right Hand';
       addEllipsoid(0.43, 0.92, 0.015, 0.075, 0.12, 0.065);
       activePart = 'Left Leg';
       addSegment(-0.13, 0.98, 0, -0.15, 0.52, 0, 0.12, 0.095);
