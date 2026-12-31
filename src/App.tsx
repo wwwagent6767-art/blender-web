@@ -250,7 +250,6 @@ export default function App() {
   const bumpScene = useCallback(() => setSceneRevision((v) => v + 1), []);
 
   useEffect(() => historyRef.current.subscribe(setHistoryStatus), []);
-  useEffect(() => { void refreshAdaptiveSuggestions(); }, [refreshAdaptiveSuggestions]);
   useEffect(() => { pivotModeRef.current = pivotMode; }, [pivotMode]);
   useEffect(() => { axisLockRef.current = axisLock; }, [axisLock]);
   useEffect(() => { snapSettingsRef.current = snapSettings; }, [snapSettings]);
