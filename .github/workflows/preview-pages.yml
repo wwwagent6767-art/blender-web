@@ -36,12 +36,18 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm install --legacy-peer-deps
+      - name: Check TypeScript
+        run: npm run lint
+      - name: Verify tracked-face reference projection
+        run: npx tsx scripts/verify-reference-image-part.ts
       - name: Build preview
         run: npm run build
         env:
           GITHUB_PAGES: 'true'
       - name: Configure Pages
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
