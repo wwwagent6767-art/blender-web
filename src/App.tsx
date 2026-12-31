@@ -1698,7 +1698,7 @@ export default function App() {
         addSegment(side * 0.155, 0.46, 0, side * 0.16, 0.12, 0, 0.073, 0.052);
         addEllipsoid(side * 0.16, 0.075, 0.055, 0.085, 0.055, 0.15);
       }
-    }    } else if (kind === 'farmAnimal') {
+    } else if (kind === 'farmAnimal') {
       label = 'Farm Animal Base';
       color = '#b7a58e';
       // Neutral four-legged body plan: not a cow, horse, goat or other single species.
