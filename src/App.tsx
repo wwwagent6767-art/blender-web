@@ -1572,81 +1572,133 @@ export default function App() {
 
     let label = '';
     let color = '#c9d1d9';
+    const addCurveTube = (points: THREE.Vector3[], radius: number) => {
+      const curve = new THREE.CatmullRomCurve3(points);
+      const geometry = new THREE.TubeGeometry(curve, 18, radius, 7, false);
+      addPartGeometry(geometry);
+    };
+
     if (kind === 'humanSkeleton') {
       label = 'Human Skeleton';
-      color = '#e5ddc8';
-      // Skull and jaw.
-      activePart = 'Head';
-      addEllipsoid(0, 2.02, 0, 0.16, 0.19, 0.14);
-      addEllipsoid(0, 1.88, 0, 0.11, 0.055, 0.105);
-      activePart = 'Torso';
-      addSegment(0, 1.82, 0, 0, 1.05, 0, 0.045, 0.055);
-      for (let i = 0; i < 7; i++) {
-        const y = 1.72 - i * 0.085;
-        const width = 0.22 - i * 0.012;
-        addSegment(0, y, 0, -width, y - 0.12, 0, 0.025, 0.018);
-        addSegment(0, y, 0, width, y - 0.12, 0, 0.025, 0.018);
-        addSegment(-width, y - 0.12, 0, 0, y - 0.16, 0, 0.018, 0.014);
-        addSegment(width, y - 0.12, 0, 0, y - 0.16, 0, 0.018, 0.014);
+      color = '#ded8c9';
+      // Anatomical skeletal study model: distinct axial skeleton, girdles and limb bones.
+      activePart = 'Skull';
+      addEllipsoid(0, 2.04, 0, 0.155, 0.19, 0.145);
+      addEllipsoid(0, 1.91, 0.025, 0.112, 0.075, 0.12);
+      addEllipsoid(0, 1.865, 0.105, 0.085, 0.045, 0.075);
+      // Vertebral column and sacrum.
+      activePart = 'Spine';
+      for (let i = 0; i < 13; i++) {
+        const y = 1.83 - i * 0.062;
+        addEllipsoid(0, y, -0.005, 0.047, 0.035, 0.045);
       }
-      addSegment(-0.2, 1.65, 0, 0, 1.58, 0, 0.035);
-      addSegment(0.2, 1.65, 0, 0, 1.58, 0, 0.035);
-      addEllipsoid(0, 1.0, 0, 0.2, 0.12, 0.13);
-      // Shoulder girdle, arms, hands and finger rays.
+      addEllipsoid(0, 1.02, -0.015, 0.075, 0.13, 0.07);
+      // Rib cage: paired curved ribs, sternum and costal connections.
+      activePart = 'Rib Cage';
+      addSegment(0, 1.76, 0.105, 0, 1.25, 0.12, 0.022, 0.025);
+      for (let rib = 0; rib < 9; rib++) {
+        const y = 1.72 - rib * 0.052;
+        const width = 0.12 + Math.sin((rib / 9) * Math.PI) * 0.14;
+        const drop = 0.10 + rib * 0.009;
+        for (const side of [-1, 1]) {
+          addCurveTube([
+            new THREE.Vector3(0.025 * side, y, 0.005),
+            new THREE.Vector3(width * 0.62 * side, y + 0.015, 0.035),
+            new THREE.Vector3(width * side, y - 0.035, 0.015),
+            new THREE.Vector3(width * 0.78 * side, y - drop, -0.015),
+          ], 0.018);
+        }
+      }
+      // Clavicles and shoulder blades.
+      activePart = 'Shoulder Girdle';
+      for (const side of [-1, 1]) {
+        addCurveTube([
+          new THREE.Vector3(0, 1.69, 0.055),
+          new THREE.Vector3(side * 0.13, 1.72, 0.045),
+          new THREE.Vector3(side * 0.25, 1.66, 0.005),
+        ], 0.026);
+        addEllipsoid(side * 0.235, 1.56, -0.075, 0.09, 0.16, 0.025);
+      }
+      // Pelvic girdle.
+      activePart = 'Pelvis';
+      addCurveTube([
+        new THREE.Vector3(-0.19, 1.08, -0.01),
+        new THREE.Vector3(-0.23, 0.98, 0.025),
+        new THREE.Vector3(-0.16, 0.88, 0.065),
+        new THREE.Vector3(0, 0.85, 0.075),
+        new THREE.Vector3(0.16, 0.88, 0.065),
+        new THREE.Vector3(0.23, 0.98, 0.025),
+        new THREE.Vector3(0.19, 1.08, -0.01),
+      ], 0.035);
+      addEllipsoid(0, 0.91, -0.005, 0.105, 0.13, 0.07);
+      // Independent upper/lower arm bones, wrists and phalanges.
       for (const side of [-1, 1]) {
         activePart = side < 0 ? 'Left Arm' : 'Right Arm';
-        addEllipsoid(side * 0.24, 1.66, 0, 0.065, 0.065, 0.065);
-        addSegment(side * 0.24, 1.66, 0, side * 0.43, 1.34, 0, 0.045);
-        addEllipsoid(side * 0.43, 1.34, 0, 0.05, 0.05, 0.05);
-        addSegment(side * 0.43, 1.34, 0, side * 0.52, 1.02, 0, 0.035, 0.03);
+        addEllipsoid(side * 0.27, 1.65, 0, 0.045, 0.045, 0.045);
+        addSegment(side * 0.27, 1.65, 0, side * 0.43, 1.36, 0, 0.034, 0.026);
+        addEllipsoid(side * 0.43, 1.36, 0, 0.035, 0.035, 0.035);
+        addSegment(side * 0.43, 1.36, 0, side * 0.49, 1.08, 0.015, 0.025, 0.02);
+        addSegment(side * 0.455, 1.35, -0.035, side * 0.515, 1.09, -0.02, 0.014, 0.012);
         activePart = side < 0 ? 'Left Hand' : 'Right Hand';
-        addEllipsoid(side * 0.53, 0.96, 0, 0.045, 0.09, 0.035);
-        for (let finger = 0; finger < 4; finger++) {
-          const x = side * (0.5 + finger * 0.022);
-          addSegment(x, 0.94, 0, x + side * 0.018, 0.84 - (finger % 2) * 0.025, 0, 0.012, 0.008);
+        addEllipsoid(side * 0.5, 1.015, 0.02, 0.045, 0.07, 0.025);
+        for (let finger = 0; finger < 5; finger++) {
+          const spread = (finger - 2) * 0.021;
+          const x = side * (0.5 + spread);
+          addSegment(x, 0.99, 0.025, x + side * (spread * 0.25), 0.91 - Math.abs(finger - 2) * 0.008, 0.035, 0.009, 0.007);
+          addSegment(x + side * (spread * 0.25), 0.91 - Math.abs(finger - 2) * 0.008, 0.035, x + side * (spread * 0.3), 0.86 - Math.abs(finger - 2) * 0.01, 0.035, 0.007, 0.005);
         }
-        // Pelvis, legs, ankles and feet.
+        // Femur, patella, tibia/fibula and foot bones.
         activePart = side < 0 ? 'Left Leg' : 'Right Leg';
-        addSegment(0, 1.02, 0, side * 0.16, 0.9, 0, 0.055);
-        addEllipsoid(side * 0.16, 0.88, 0, 0.065, 0.07, 0.065);
-        addSegment(side * 0.16, 0.88, 0, side * 0.18, 0.48, 0, 0.055, 0.04);
-        addEllipsoid(side * 0.18, 0.46, 0, 0.045, 0.05, 0.045);
-        addSegment(side * 0.18, 0.46, 0, side * 0.18, 0.1, 0, 0.035, 0.028);
-        addEllipsoid(side * 0.18, 0.07, 0.055, 0.065, 0.045, 0.13);
+        addEllipsoid(side * 0.14, 0.86, 0.015, 0.045, 0.05, 0.045);
+        addSegment(side * 0.14, 0.86, 0.015, side * 0.17, 0.49, 0.005, 0.043, 0.031);
+        addEllipsoid(side * 0.17, 0.46, 0.035, 0.035, 0.04, 0.035);
+        addSegment(side * 0.17, 0.44, 0.005, side * 0.18, 0.12, -0.015, 0.026, 0.019);
+        addSegment(side * 0.205, 0.43, -0.025, side * 0.205, 0.13, -0.025, 0.014, 0.012);
+        addEllipsoid(side * 0.18, 0.105, 0.005, 0.045, 0.035, 0.085);
+        for (let toe = 0; toe < 5; toe++) {
+          const offset = (toe - 2) * 0.018;
+          addSegment(side * (0.18 + offset), 0.09, 0.045, side * (0.18 + offset * 1.25), 0.07, 0.14 - Math.abs(toe - 2) * 0.012, 0.009, 0.006);
+        }
       }
     } else if (kind === 'humanDoll') {
       label = 'Human Doll';
-      color = '#aeb9c5';
+      color = '#08090b';
+      // Monochrome, featureless articulated human study mannequin. No toy/animal styling.
+      activePart = 'Pelvis';
+      addEllipsoid(0, 0.99, 0, 0.205, 0.16, 0.125);
       activePart = 'Torso';
-      addEllipsoid(0, 1.48, 0, 0.27, 0.39, 0.16);
-      addEllipsoid(0, 1.05, 0, 0.22, 0.2, 0.14);
+      addEllipsoid(0, 1.43, 0, 0.255, 0.34, 0.145);
+      addEllipsoid(0, 1.19, 0, 0.205, 0.19, 0.13);
+      // Subtle shoulder and chest structure, still a single plain black surface language.
+      addEllipsoid(-0.235, 1.65, 0, 0.105, 0.105, 0.13);
+      addEllipsoid(0.235, 1.65, 0, 0.105, 0.105, 0.13);
       activePart = 'Neck';
-      addSegment(0, 1.78, 0, 0, 1.88, 0, 0.09);
+      addSegment(0, 1.72, 0, 0, 1.91, 0, 0.075, 0.068);
       activePart = 'Head';
-      addEllipsoid(0, 2.04, 0, 0.17, 0.2, 0.15);
-      // Simple predeclared face planes/features, deliberately mannequin-like.
-      addEllipsoid(-0.065, 2.08, 0.132, 0.025, 0.022, 0.012);
-      addEllipsoid(0.065, 2.08, 0.132, 0.025, 0.022, 0.012);
-      addEllipsoid(0, 2.015, 0.145, 0.025, 0.04, 0.018);
-      activePart = 'Left Arm';
-      addSegment(-0.27, 1.68, 0, -0.4, 1.32, 0, 0.095, 0.075);
-      addSegment(-0.4, 1.32, 0, -0.43, 0.98, 0, 0.07, 0.06);
-      activePart = 'Right Arm';
-      addSegment(0.27, 1.68, 0, 0.4, 1.32, 0, 0.095, 0.075);
-      addSegment(0.4, 1.32, 0, 0.43, 0.98, 0, 0.07, 0.06);
-      activePart = 'Left Hand';
-      addEllipsoid(-0.43, 0.92, 0.015, 0.075, 0.12, 0.065);
-      activePart = 'Right Hand';
-      addEllipsoid(0.43, 0.92, 0.015, 0.075, 0.12, 0.065);
-      activePart = 'Left Leg';
-      addSegment(-0.13, 0.98, 0, -0.15, 0.52, 0, 0.12, 0.095);
-      addSegment(-0.15, 0.52, 0, -0.16, 0.12, 0, 0.085, 0.065);
-      activePart = 'Right Leg';
-      addSegment(0.13, 0.98, 0, 0.15, 0.52, 0, 0.12, 0.095);
-      addSegment(0.15, 0.52, 0, 0.16, 0.12, 0, 0.085, 0.065);
-      addEllipsoid(-0.16, 0.07, 0.07, 0.105, 0.06, 0.17);
-      addEllipsoid(0.16, 0.07, 0.07, 0.105, 0.06, 0.17);
-    } else if (kind === 'farmAnimal') {
+      addEllipsoid(0, 2.105, 0, 0.155, 0.205, 0.14);
+      // No eyes, nose, mouth, ears, fur, clothing or decorative details.
+      for (const side of [-1, 1]) {
+        activePart = side < 0 ? 'Left Arm' : 'Right Arm';
+        addEllipsoid(side * 0.29, 1.64, 0, 0.09, 0.095, 0.095);
+        addSegment(side * 0.29, 1.64, 0, side * 0.43, 1.34, 0, 0.085, 0.067);
+        addEllipsoid(side * 0.43, 1.34, 0, 0.07, 0.07, 0.07);
+        addSegment(side * 0.43, 1.34, 0, side * 0.48, 1.04, 0.015, 0.065, 0.052);
+        activePart = side < 0 ? 'Left Hand' : 'Right Hand';
+        addEllipsoid(side * 0.49, 0.965, 0.02, 0.062, 0.09, 0.045);
+        for (let finger = 0; finger < 5; finger++) {
+          const spread = (finger - 2) * 0.022;
+          const x = side * (0.49 + spread);
+          addSegment(x, 0.92, 0.035, x + side * spread * 0.25, 0.82 - Math.abs(finger - 2) * 0.009, 0.04, 0.014, 0.01);
+          addSegment(x + side * spread * 0.25, 0.82 - Math.abs(finger - 2) * 0.009, 0.04, x + side * spread * 0.3, 0.765 - Math.abs(finger - 2) * 0.012, 0.04, 0.01, 0.007);
+        }
+        activePart = side < 0 ? 'Left Leg' : 'Right Leg';
+        addEllipsoid(side * 0.135, 0.99, 0, 0.105, 0.12, 0.11);
+        addSegment(side * 0.135, 0.93, 0, side * 0.155, 0.51, 0, 0.105, 0.078);
+        addEllipsoid(side * 0.155, 0.49, 0, 0.075, 0.08, 0.075);
+        addSegment(side * 0.155, 0.46, 0, side * 0.16, 0.12, 0, 0.073, 0.052);
+        addEllipsoid(side * 0.16, 0.075, 0.055, 0.085, 0.055, 0.15);
+      }
+    }    } else if (kind === 'farmAnimal') {
       label = 'Farm Animal Base';
       color = '#b7a58e';
       // Neutral four-legged body plan: not a cow, horse, goat or other single species.
