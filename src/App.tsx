@@ -497,7 +497,6 @@ export default function App() {
       let material: THREE.MeshStandardMaterial | null = null;
       try {
         mesh.updateMatrixWorld(true);
-        const worldPoint = new THREE.Vector3(...hit.worldPosition);
         const worldNormal = hit.worldNormal
           ? new THREE.Vector3(...hit.worldNormal).normalize()
           : new THREE.Vector3(...hit.localNormal).transformDirection(mesh.matrixWorld).normalize();
