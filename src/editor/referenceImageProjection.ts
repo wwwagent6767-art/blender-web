@@ -17,7 +17,6 @@ export interface ReferenceImagePartProjection {
  */
 export function planReferenceImageForMeshPart(
   mesh: THREE.Mesh,
-  worldAnchor: THREE.Vector3,
   worldNormal: THREE.Vector3,
   imageWidth: number,
   imageHeight: number,
