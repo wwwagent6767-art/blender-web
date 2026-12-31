@@ -501,7 +501,7 @@ export default function App() {
         const worldNormal = hit.worldNormal
           ? new THREE.Vector3(...hit.worldNormal).normalize()
           : new THREE.Vector3(...hit.localNormal).transformDirection(mesh.matrixWorld).normalize();
-        const plan = planReferenceImageForMeshPart(mesh, worldPoint, worldNormal, image.naturalWidth, image.naturalHeight);
+        const plan = planReferenceImageForMeshPart(mesh, worldNormal, image.naturalWidth, image.naturalHeight);
         const crop = plan.crop;
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(image.naturalWidth * (crop.u1 - crop.u0)));
