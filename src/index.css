@@ -920,8 +920,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .outliner-eye-btn:hover { background: #3d4756; color: #fff; }
 
 /* Advanced Object Management (Part 2) styles */
-.right-panel-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-bottom: 10px; padding: 3px; background: #191e26; border: 1px solid #394250; border-radius: 6px; }
-.right-panel-tabs button { padding: 5px 4px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #9eaab9; font-size: 9px; font-weight: 700; white-space: nowrap; }
+.right-panel-tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; margin-bottom: 10px; padding: 3px; background: #191e26; border: 1px solid #394250; border-radius: 6px; }
+.right-panel-tabs button { padding: 5px 2px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #9eaab9; font-size: 8.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .right-panel-tabs button.active { background: #36404e; border-color: #6b7a8e; color: #fff; }
 .outliner-mini-btn { margin-left: auto; border: 1px solid #485465; background: #2c3440; color: #f0a06b; border-radius: 3px; padding: 0 5px; font-size: 10px; line-height: 1.4; }
 .collection-row { display: flex; align-items: center; gap: 3px; padding: 3px 6px 3px 10px; margin: 2px 0; border-radius: 4px; background: #272e38; border: 1px solid #39424f; font-size: 10px; }
@@ -1080,7 +1080,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 
 /* Reference image intake and surface interaction foundation */
-.reference-image-widget{position:absolute;z-index:6;top:14px;right:14px;width:196px;padding:8px;border:1px solid #485466;border-radius:9px;background:#202731ed;box-shadow:0 8px 24px #0005;backdrop-filter:blur(8px)}
+.reference-image-widget{position:absolute;z-index:6;top:14px;right:14px;width:208px;padding:8px;border:1px solid #485466;border-radius:9px;background:#202731f5;box-shadow:0 8px 24px #0006}
 .reference-image-add{width:100%;min-height:38px;display:flex;align-items:center;justify-content:center;gap:8px;border:1px dashed #718096;border-radius:6px;background:#2c3542;color:#e5edf7;font-size:11px;font-weight:650}
 .reference-image-add:hover{border-color:#e99a64;background:#3a3a40}
 .reference-image-plus{font-size:19px;color:#ffb17d;line-height:1}
@@ -1107,3 +1107,37 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .reference-match-result{display:flex;flex-direction:column;gap:4px;margin-top:4px;padding-top:7px;border-top:1px solid #465568}
 .reference-match-result b{font-size:10px;color:#f2b47f}
 .reference-match-result span{font-size:9px;color:#c2cedb;text-transform:capitalize}
+
+/* Workspace mode switcher & WebGL context recovery */
+.workspace-mode{gap:4px;padding:3px;border:1px solid #353e4b;border-radius:6px;background:#1a1b1e}
+.mode-switch-btn{padding:5px 10px;border:1px solid transparent;border-radius:4px;background:transparent;color:#9eaab9;font-size:10px;font-weight:700;letter-spacing:.03em;white-space:nowrap;cursor:pointer}
+.mode-switch-btn:hover{color:#e6edf5;background:#272d37}
+.mode-switch-btn.active{background:#353e4b;border-color:#e58b50;color:#fff}
+
+.viewport-context-lost{position:absolute;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:#14171ce8;color:#e8edf4;text-align:center;pointer-events:auto}
+.viewport-context-lost strong{font-size:14px;color:#ff8a80}
+.viewport-context-lost span{font-size:11px;color:#a9b6c7}
+
+/* Adaptive Rigging Assistant & 2D Reference Rig SVG Overlay */
+.reference-image-stack{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.rig-canvas-frame{position:relative;width:100%;max-height:190px;overflow:hidden;border:1px solid #465365;border-radius:6px;background:#14181f}
+.rig-canvas-frame img{display:block;width:100%;height:100%;object-fit:fill;user-select:none;pointer-events:none}
+.rig-svg-overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.reference-image-preview button{width:auto;min-width:23px;padding:0 6px;font-size:9px;font-weight:700;cursor:pointer}
+.reference-image-preview button:hover{background:#4b5563;color:#fff}
+
+.rig-assistant-panel{display:flex;flex-direction:column;gap:8px}
+.rig-action-row{display:flex;gap:6px}
+.rig-action-row .part2-btn{flex:1}
+.rig-toggle-row{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px 8px;border:1px solid #353e4b;border-radius:6px;background:#1a1b1e}
+.rig-card{display:flex;flex-direction:column;gap:7px;padding:9px;border:1px solid #353e4b;border-radius:7px;background:#20252d;color:#d6e0ec}
+.rig-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.rig-card-head strong{font-size:10px;color:#e8edf4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rig-card-head span{font-size:9px;font-weight:700;color:#73c7ff;white-space:nowrap}
+.rig-kv-grid{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;font-size:9.5px;align-items:baseline}
+.rig-kv-grid span{color:#8f9cad}
+.rig-kv-grid b{color:#e6edf5;font-weight:650;text-align:right;text-transform:capitalize}
+.rig-warning{font-size:9px;line-height:1.4;color:#f0a36d;padding:5px 7px;border:1px solid #6b4930;border-radius:5px;background:#2d2219}
+.rig-hint{font-size:9px;line-height:1.4;color:#52e5a0}
+.rig-empty-card{padding:10px;border:1px dashed #445061;border-radius:7px;background:#1a1b1e;color:#93a1b3;font-size:9.5px;line-height:1.45}
+

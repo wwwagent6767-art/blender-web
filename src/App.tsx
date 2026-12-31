@@ -70,6 +70,11 @@ import { addModifier, applyModifier, getModifiers, moveModifier, removeModifier,
 import { setOriginToCenterOfMass, setOriginToCursor, setOriginToGeometry } from './editor/originOps';
 import { SurfaceInteractionTracker, type SurfaceHitRecord } from './editor/surfaceTracker';
 import { analyzeReferenceImage, matchReferenceToSurface, SurfaceRigApplier, type ReferenceImageAnalysis, type SurfaceMatch, type RigFitResult, type SurfaceRig } from './editor/referenceRig';
+import { buildSurfaceRigOverlay, disposeRigOverlay } from './editor/rigVisualizer';
+import { AdaptiveRigPanel, ReferenceRigCanvas } from './components/ReferenceRigOverlay';
+
+const _renderBox3 = new THREE.Box3();
+const _renderCenter = new THREE.Vector3();
 
 type ShapeKind = 'rectangle' | 'square' | 'circle' | 'ellipse' | 'triangle' | 'rightTriangle' | 'diamond' | 'pentagon' | 'hexagon' | 'octagon' | 'star' | 'arrow' | 'box' | 'sphere' | 'cylinder' | 'cone' | 'triangularPrism' | 'squarePyramid' | 'tetrahedron' | 'octahedron' | 'dodecahedron' | 'capsule';
 type ToolMode = 'select' | 'move' | 'rotate' | 'scale' | 'boxSelect' | 'circleSelect' | 'add' | 'brush' | 'text' | 'polygon';
@@ -187,11 +192,18 @@ export default function App() {
   const [objectCount, setObjectCount] = useState(0);
   const [referenceImage, setReferenceImage] = useState<{ name: string; dataUrl: string } | null>(null);
   const [lastSurfaceHit, setLastSurfaceHit] = useState<SurfaceHitRecord | null>(null);
+  const lastSurfaceHitRef = useRef<SurfaceHitRecord | null>(null);
+  const [surfaceHistory, setSurfaceHistory] = useState<readonly SurfaceHitRecord[]>([]);
   const [referenceAnalysis, setReferenceAnalysis] = useState<ReferenceImageAnalysis | null>(null);
   const referenceAnalysisRef = useRef<ReferenceImageAnalysis | null>(null);
   const [referenceMatch, setReferenceMatch] = useState<SurfaceMatch | null>(null);
   const [surfaceRig, setSurfaceRig] = useState<SurfaceRig | null>(null);
+  const surfaceRigRef = useRef<SurfaceRig | null>(null);
   const [rigFitResult, setRigFitResult] = useState<RigFitResult | null>(null);
+  const [show3DRigOverlay, setShow3DRigOverlay] = useState(true);
+  const [show2DRigOverlay, setShow2DRigOverlay] = useState(true);
+  const [contextLost, setContextLost] = useState(false);
+  const surfaceRigOverlayRef = useRef<THREE.Group | null>(null);
   const [showGrid, setShowGrid] = useState(true);
   const [cameraView, setCameraView] = useState<'perspective' | 'top' | 'front' | 'right'>('perspective');
   const [showOutliner, setShowOutliner] = useState(true);
@@ -250,7 +262,7 @@ export default function App() {
   useEffect(() => { circleRadiusRef.current = circleRadius; }, [circleRadius]);
 
   // --- Part 2: Advanced Object Management state & refs ---
-  const [rightTab, setRightTab] = useState<'scene' | 'object' | 'modifiers' | 'constraints'>('scene');
+  const [rightTab, setRightTab] = useState<'scene' | 'object' | 'modifiers' | 'constraints' | 'rigging'>('scene');
   const [collections, setCollections] = useState<ObjectCollection[]>([]);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const customPivotRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
@@ -401,6 +413,27 @@ export default function App() {
     scene.add(group);vectorHandlesRef.current=group;
     return()=>{scene.remove(group);group.traverse(child=>{if(child instanceof THREE.Mesh){child.geometry.dispose();(child.material as THREE.Material).dispose();}});if(vectorHandlesRef.current===group)vectorHandlesRef.current=null;};
   },[showMeshVectorPoints,meshEditActive,selectedName,meshGeometryRevision]);
+  useEffect(() => {
+    const prev = surfaceRigOverlayRef.current;
+    if (prev) {
+      prev.parent?.remove(prev);
+      disposeRigOverlay(prev);
+      surfaceRigOverlayRef.current = null;
+    }
+    if (!show3DRigOverlay || !lastSurfaceHit || !surfaceRig) return;
+    const targetMesh = objectsRef.current.find((m) => m.uuid === lastSurfaceHit.objectId);
+    if (!targetMesh) return;
+    const overlay = buildSurfaceRigOverlay(targetMesh, lastSurfaceHit, surfaceRig, rigFitResult);
+    targetMesh.add(overlay);
+    surfaceRigOverlayRef.current = overlay;
+    return () => {
+      overlay.parent?.remove(overlay);
+      disposeRigOverlay(overlay);
+      if (surfaceRigOverlayRef.current === overlay) {
+        surfaceRigOverlayRef.current = null;
+      }
+    };
+  }, [show3DRigOverlay, lastSurfaceHit, surfaceRig, rigFitResult, objectCount]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -413,20 +446,54 @@ export default function App() {
     camera.lookAt(0, 0, 0);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    const isSoftwareGl = (() => {
+      try {
+        const probe = document.createElement('canvas').getContext('webgl2');
+        if (!probe) return true;
+        const ext = probe.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
+        const gpu = String(probe.getParameter(param));
+        probe.getExtension('WEBGL_lose_context')?.loseContext();
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        return false;
+      }
+    })();
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isSoftwareGl,
+      alpha: false,
+      powerPreference: 'high-performance',
+      stencil: false,
+    });
     const compactViewport = window.matchMedia('(max-width: 850px)').matches;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, compactViewport ? 1.2 : 1.5));
+    renderer.setPixelRatio(
+      isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, compactViewport ? 1.25 : 2)
+    );
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
-    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.className = 'viewport-canvas';
     host.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
+    const handleContextLost = (event: Event) => {
+      event.preventDefault();
+      setContextLost(true);
+      setStatus('WebGL context lost — waiting for GPU recovery');
+    };
+    const handleContextRestored = () => {
+      setContextLost(false);
+      renderer.shadowMap.needsUpdate = true;
+      setStatus('WebGL context restored');
+    };
+    renderer.domElement.addEventListener('webglcontextlost', handleContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored, false);
+
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
+    controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.07;
     controls.target.set(0, 0.5, 0);
     controls.minDistance = 2.5;
@@ -656,27 +723,36 @@ export default function App() {
     let frame = 0;
     let active = true;
     const render = () => {
+      frame = 0;
       if (!active || document.hidden) return;
       frame = requestAnimationFrame(render);
       controls.update();
-      evaluateConstraints(objectsRef.current);
+      if (objectsRef.current.some((m) => (m.userData.constraints?.length ?? 0) > 0)) {
+        evaluateConstraints(objectsRef.current);
+      }
       selectionHelpersRef.current.forEach((helper) => helper.update());
       const inspectorElement = inspectorElementRef.current;
       const selected = selectedRef.current;
       if (inspectorElement && selected) {
         selected.updateWorldMatrix(true, false);
-        const anchor = new THREE.Box3().setFromObject(selected).getCenter(new THREE.Vector3()).project(camera);
+        _renderBox3.setFromObject(selected).getCenter(_renderCenter).project(camera);
         const width = host.clientWidth;
         const height = host.clientHeight;
-        inspectorElement.style.left = `${Math.max(175, Math.min(width - 175, (anchor.x * 0.5 + 0.5) * width))}px`;
-        inspectorElement.style.top = `${Math.max(120, Math.min(height - 20, (-anchor.y * 0.5 + 0.5) * height - 18))}px`;
-        inspectorElement.style.visibility = anchor.z >= -1 && anchor.z <= 1 ? 'visible' : 'hidden';
+        inspectorElement.style.left = `${Math.max(175, Math.min(width - 175, (_renderCenter.x * 0.5 + 0.5) * width))}px`;
+        inspectorElement.style.top = `${Math.max(120, Math.min(height - 20, (-_renderCenter.y * 0.5 + 0.5) * height - 18))}px`;
+        inspectorElement.style.visibility = _renderCenter.z >= -1 && _renderCenter.z <= 1 ? 'visible' : 'hidden';
       }
       renderer.render(scene, camera);
     };
     const handleVisibilityChange = () => {
-      if (document.hidden) cancelAnimationFrame(frame);
-      else render();
+      if (document.hidden) {
+        if (frame) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+        }
+      } else if (active && !frame) {
+        render();
+      }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
     render();
@@ -1038,7 +1114,23 @@ export default function App() {
       if (hit?.object instanceof THREE.Mesh) {
         const mesh = hit.object;
         const surfaceRecord = surfaceTrackerRef.current.record(hit, camera);
-        if (surfaceRecord) { setLastSurfaceHit(surfaceRecord); const surfaceApplier = new SurfaceRigApplier(); const createdSurfaceRig = surfaceApplier.create(surfaceRecord); setSurfaceRig(createdSurfaceRig); const analysis = referenceAnalysisRef.current; if (analysis) { setReferenceMatch(matchReferenceToSurface(analysis, surfaceRecord)); setRigFitResult(surfaceApplier.fit(analysis.rig, analysis.mesh, createdSurfaceRig)); } else { setRigFitResult(null); } }
+        if (surfaceRecord) {
+          lastSurfaceHitRef.current = surfaceRecord;
+          setLastSurfaceHit(surfaceRecord);
+          setSurfaceHistory([...surfaceTrackerRef.current.getHistory()]);
+          const surfaceApplier = new SurfaceRigApplier();
+          const createdSurfaceRig = surfaceApplier.create(surfaceRecord);
+          surfaceRigRef.current = createdSurfaceRig;
+          setSurfaceRig(createdSurfaceRig);
+          const analysis = referenceAnalysisRef.current;
+          if (analysis) {
+            setReferenceMatch(matchReferenceToSurface(analysis, surfaceRecord));
+            setRigFitResult(surfaceApplier.fit(analysis.rig, analysis.mesh, createdSurfaceRig));
+          } else {
+            setReferenceMatch(null);
+            setRigFitResult(null);
+          }
+        }
         if(mergeQueueRef.current.length&&!mesh.userData.isText&&!mergeQueueRef.current.includes(mesh)){pendingMergeRef.current=mesh;setMergePrompt({first:mergeQueueRef.current.map(m=>m.name).join(', '),second:mesh.name});}
         if (event.shiftKey) {
           const next = toggleSelection(selectionRef.current, mesh);
@@ -1148,6 +1240,8 @@ export default function App() {
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       window.removeEventListener('pointerup', endPaint);
       window.removeEventListener('pointercancel', endPaint);
       transformControls.detach();
@@ -1165,6 +1259,11 @@ export default function App() {
       crossGeo.dispose();
       crossMat.dispose();
       cursorHelperRef.current = null;
+      if (surfaceRigOverlayRef.current) {
+        surfaceRigOverlayRef.current.parent?.remove(surfaceRigOverlayRef.current);
+        disposeRigOverlay(surfaceRigOverlayRef.current);
+        surfaceRigOverlayRef.current = null;
+      }
       clipboardRef.current.forEach(disposeClipboardItem);
       clipboardRef.current = [];
       controls.dispose();
@@ -1801,8 +1900,23 @@ export default function App() {
     const scene = sceneRef.current;
     if (!scene) return;
     const removeSet = new Set(meshes);
-    meshes.forEach((m) => scene.remove(m));
+    meshes.forEach((m) => {
+      if (surfaceRigOverlayRef.current && surfaceRigOverlayRef.current.parent === m) {
+        m.remove(surfaceRigOverlayRef.current);
+        disposeRigOverlay(surfaceRigOverlayRef.current);
+        surfaceRigOverlayRef.current = null;
+      }
+      scene.remove(m);
+    });
     objectsRef.current = objectsRef.current.filter((m) => !removeSet.has(m));
+    if (lastSurfaceHitRef.current && !objectsRef.current.some((m) => m.uuid === lastSurfaceHitRef.current?.objectId)) {
+      lastSurfaceHitRef.current = null;
+      surfaceRigRef.current = null;
+      setLastSurfaceHit(null);
+      setSurfaceRig(null);
+      setReferenceMatch(null);
+      setRigFitResult(null);
+    }
     const remaining = selectionRef.current.items.filter((m) => !removeSet.has(m));
     setObjectCount(objectsRef.current.length);
     bumpScene();
@@ -2690,6 +2804,19 @@ export default function App() {
         mesh.receiveShadow = true;
         restored.push(mesh);
       }
+      if (surfaceRigOverlayRef.current) {
+        surfaceRigOverlayRef.current.parent?.remove(surfaceRigOverlayRef.current);
+        disposeRigOverlay(surfaceRigOverlayRef.current);
+        surfaceRigOverlayRef.current = null;
+      }
+      surfaceTrackerRef.current.clear();
+      lastSurfaceHitRef.current = null;
+      surfaceRigRef.current = null;
+      setLastSurfaceHit(null);
+      setSurfaceHistory([]);
+      setSurfaceRig(null);
+      setReferenceMatch(null);
+      setRigFitResult(null);
       objectsRef.current.forEach(mesh => {
         scene.remove(mesh);
         mesh.geometry.dispose();
@@ -2715,9 +2842,26 @@ export default function App() {
     <main className="editor-shell">
       <header className="topbar">
         <div className="brand"><span className="brand-mark">◈</span><span>BLENDER<span className="brand-light">WEB</span></span><small>3D CREATOR</small></div>
-        <div className="workspace-mode">SCENE EDITOR <span>·</span> OBJECT MODE</div>
+        <div className="workspace-mode">
+          <button
+            type="button"
+            className={`mode-switch-btn ${rightTab !== 'rigging' ? 'active' : ''}`}
+            onClick={() => setRightTab('scene')}
+            title="Main Scene Editor workspace"
+          >
+            Main Editor
+          </button>
+          <button
+            type="button"
+            className={`mode-switch-btn ${rightTab === 'rigging' ? 'active' : ''}`}
+            onClick={() => setRightTab('rigging')}
+            title="Adaptive Rigging Assistant workspace"
+          >
+            Adaptive Rigging{rigFitResult ? ' · Fitted' : referenceAnalysis ? ' · Ready' : ''}
+          </button>
+        </div>
         <div className="top-actions">
-          <span className="save-state"><i /> Scene ready</span>
+          <span className="save-state">{contextLost ? 'GPU context lost' : 'Scene ready'}</span>
           <button className="top-button" disabled={!historyStatus.canUndo} title={historyStatus.undoLabel ? `Undo: ${historyStatus.undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'} onClick={handleUndo}>↶ Undo</button>
           <button className="top-button" disabled={!historyStatus.canRedo} title={historyStatus.redoLabel ? `Redo: ${historyStatus.redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'} onClick={handleRedo}>↷ Redo</button>
           <button className="top-button" onClick={saveSceneFile}>Save Scene</button>
@@ -2836,10 +2980,29 @@ export default function App() {
             </div>
           </div>
           <div className="viewport-wrap" ref={hostRef} style={{ backgroundImage: showGrid ? undefined : 'none' }}><input ref={sceneFileInputRef} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void loadSceneFile(file); event.target.value = ''; }} />
-            <input ref={referenceImageInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={event => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 15 * 1024 * 1024) { setStatus('Reference image must be 15 MB or smaller'); event.target.value = ''; return; } const reader = new FileReader(); reader.onload = () => { if (typeof reader.result === 'string') { const dataUrl = reader.result; setReferenceImage({ name: file.name, dataUrl }); setReferenceAnalysis(null); referenceAnalysisRef.current = null; setReferenceMatch(null); setSurfaceRig(null); setRigFitResult(null); setStatus('Reference image added. Building default rig and mesh plan…'); void analyzeReferenceImage(dataUrl).then(analysis => { setReferenceAnalysis(analysis); referenceAnalysisRef.current = analysis; setStatus('Default reference rig and mesh plan prepared. Select a target surface to match it.'); }).catch(error => { setReferenceAnalysis(null); setStatus(error instanceof Error ? error.message : 'Reference image analysis failed'); }); } }; reader.onerror = () => setStatus('Could not read reference image'); reader.readAsDataURL(file); event.target.value = ''; }} />
+            {contextLost && (
+              <div className="viewport-context-lost">
+                <strong>WebGL Context Lost</strong>
+                <span>Attempting automatic GPU recovery…</span>
+              </div>
+            )}
+            <input ref={referenceImageInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={event => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 15 * 1024 * 1024) { setStatus('Reference image must be 15 MB or smaller'); event.target.value = ''; return; } const reader = new FileReader(); reader.onload = () => { if (typeof reader.result === 'string') { const dataUrl = reader.result; setReferenceImage({ name: file.name, dataUrl }); setReferenceAnalysis(null); referenceAnalysisRef.current = null; setReferenceMatch(null); setRigFitResult(null); setStatus('Reference image added. Building default rig and mesh plan…'); void analyzeReferenceImage(dataUrl).then(analysis => { setReferenceAnalysis(analysis); referenceAnalysisRef.current = analysis; const existingHit = lastSurfaceHitRef.current; const existingRig = surfaceRigRef.current; if (existingHit && existingRig) { const applier = new SurfaceRigApplier(); setReferenceMatch(matchReferenceToSurface(analysis, existingHit)); setRigFitResult(applier.fit(analysis.rig, analysis.mesh, existingRig)); setStatus(`Reference Rig (${analysis.rig.nodes.length} nodes) matched and fitted to ${existingHit.objectName} (${existingHit.side}).`); } else { setStatus('Default reference rig and mesh plan prepared. Select a target surface to match it.'); } }).catch(error => { setReferenceAnalysis(null); setStatus(error instanceof Error ? error.message : 'Reference image analysis failed'); }); } }; reader.onerror = () => setStatus('Could not read reference image'); reader.readAsDataURL(file); event.target.value = ''; }} />
             <div className="reference-image-widget" onPointerDown={event => event.stopPropagation()}>
-              <button className="reference-image-add" onClick={() => referenceImageInputRef.current?.click()}><span className="reference-image-plus">＋</span><span>Add reference image</span></button>
-              {referenceImage && <div className="reference-image-preview"><img src={referenceImage.dataUrl} alt="Reference preview"/><span title={referenceImage.name}>{referenceImage.name}</span><button onClick={() => { setReferenceImage(null); setReferenceAnalysis(null); referenceAnalysisRef.current = null; setReferenceMatch(null); setSurfaceRig(null); setRigFitResult(null); setStatus('Reference image removed'); }}>×</button></div>}
+              <button className="reference-image-add" onClick={() => referenceImageInputRef.current?.click()}><span className="reference-image-plus">＋</span><span>{referenceImage ? 'Replace reference image' : 'Add reference image'}</span></button>
+              {referenceImage && (
+                <div className="reference-image-stack">
+                  <ReferenceRigCanvas
+                    referenceImage={referenceImage}
+                    analysis={referenceAnalysis}
+                    showOverlay={show2DRigOverlay}
+                  />
+                  <div className="reference-image-preview">
+                    <span title={referenceImage.name}>{referenceImage.name}</span>
+                    <button onClick={() => setRightTab('rigging')} title="Open Adaptive Rigging Assistant">Rig</button>
+                    <button onClick={() => { setReferenceImage(null); setReferenceAnalysis(null); referenceAnalysisRef.current = null; setReferenceMatch(null); setRigFitResult(null); setStatus('Reference image removed'); }}>×</button>
+                  </div>
+                </div>
+              )}
             </div>
             {showSnapPanel && (
               <div className="snap-popover" onPointerDown={(e) => e.stopPropagation()}>
@@ -3003,9 +3166,73 @@ export default function App() {
           <div className="right-panel-tabs">
             <button className={rightTab === 'scene' ? 'active' : ''} onClick={() => setRightTab('scene')}>Scene</button>
             <button className={rightTab === 'object' ? 'active' : ''} onClick={() => setRightTab('object')}>Object</button>
-            <button className={rightTab === 'modifiers' ? 'active' : ''} onClick={() => setRightTab('modifiers')}>Modifiers{activeModifiers.length > 0 ? ` (${activeModifiers.length})` : ''}</button>
-            <button className={rightTab === 'constraints' ? 'active' : ''} onClick={() => setRightTab('constraints')}>Constraints{activeConstraints.length > 0 ? ` (${activeConstraints.length})` : ''}</button>
+            <button className={rightTab === 'modifiers' ? 'active' : ''} onClick={() => setRightTab('modifiers')}>Mods{activeModifiers.length > 0 ? ` (${activeModifiers.length})` : ''}</button>
+            <button className={rightTab === 'constraints' ? 'active' : ''} onClick={() => setRightTab('constraints')}>Const{activeConstraints.length > 0 ? ` (${activeConstraints.length})` : ''}</button>
+            <button className={rightTab === 'rigging' ? 'active' : ''} onClick={() => setRightTab('rigging')}>Rigging</button>
           </div>
+
+          {rightTab === 'rigging' && (
+            <AdaptiveRigPanel
+              referenceImage={referenceImage}
+              referenceAnalysis={referenceAnalysis}
+              lastSurfaceHit={lastSurfaceHit}
+              surfaceHistory={surfaceHistory}
+              referenceMatch={referenceMatch}
+              surfaceRig={surfaceRig}
+              rigFitResult={rigFitResult}
+              show3DRigOverlay={show3DRigOverlay}
+              show2DRigOverlay={show2DRigOverlay}
+              onUploadReference={() => referenceImageInputRef.current?.click()}
+              onClearReference={() => {
+                setReferenceImage(null);
+                setReferenceAnalysis(null);
+                referenceAnalysisRef.current = null;
+                setReferenceMatch(null);
+                setRigFitResult(null);
+                setStatus('Reference image removed');
+              }}
+              onToggle3DRigOverlay={setShow3DRigOverlay}
+              onToggle2DRigOverlay={setShow2DRigOverlay}
+              onFitSurfaceRig={() => {
+                const analysis = referenceAnalysisRef.current;
+                const hit = lastSurfaceHitRef.current;
+                const rig = surfaceRigRef.current;
+                if (!analysis || !hit || !rig) {
+                  setStatus('Upload a reference image and click a mesh surface first.');
+                  return;
+                }
+                const applier = new SurfaceRigApplier();
+                setReferenceMatch(matchReferenceToSurface(analysis, hit));
+                const fitted = applier.fit(analysis.rig, analysis.mesh, rig);
+                setRigFitResult(fitted);
+                setStatus(`Surface Rig fitted (${(fitted.scale.u * 100).toFixed(0)}% × ${(fitted.scale.v * 100).toFixed(0)}%) — Reference Rig unchanged.`);
+              }}
+              onResetSurfaceRig={() => {
+                const hit = lastSurfaceHitRef.current;
+                if (!hit) return;
+                const base = new SurfaceRigApplier().create(hit);
+                surfaceRigRef.current = base;
+                setSurfaceRig(base);
+                setRigFitResult(null);
+                setStatus('Surface Rig reset to base 5×5 structural grid.');
+              }}
+              onClearSurfaceHistory={() => {
+                surfaceTrackerRef.current.clear();
+                lastSurfaceHitRef.current = null;
+                surfaceRigRef.current = null;
+                setLastSurfaceHit(null);
+                setSurfaceHistory([]);
+                setSurfaceRig(null);
+                setReferenceMatch(null);
+                setRigFitResult(null);
+                setStatus('Surface tracker history cleared.');
+              }}
+              onConfirmFit={() => {
+                if (!rigFitResult) return;
+                setStatus(`Confirmed Surface Rig fit on ${rigFitResult.surfaceRig.side} face (${rigFitResult.surfaceRig.nodes.length} nodes).`);
+              }}
+            />
+          )}
 
           {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select the merged result or one of its source parts'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><label className="mesh-vector-toggle"><input type="checkbox" checked={showMeshVectorPoints} onChange={event=>setShowMeshVectorPoints(event.target.checked)}/> <span><b>Mesh Vector Points</b><small>Show draggable corners, edge midpoints and face points</small></span></label><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
 
