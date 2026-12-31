@@ -176,7 +176,7 @@ export default function App() {
   const [customSmooth,setCustomSmooth]=useState(false);
   const [polygonPointCount,setPolygonPointCount]=useState(0);
   const polygonPointsRef=useRef<THREE.Vector2[]>([]);
-  const meshEditBackupRef=useRef<{mesh:THREE.Mesh;geometry:THREE.BufferGeometry;material:THREE.Material|THREE.Material[]}|null>(null);
+  const meshEditBackupRef=useRef<{mesh:THREE.Mesh;geometry:THREE.BufferGeometry;material:THREE.Material|THREE.Material[];transform:ReturnType<typeof captureTransform>}|null>(null);
   const [tool, setTool] = useState<ToolMode>('select');
   const [shape, setShape] = useState<ShapeKind>('box');
   const [color, setColor] = useState('#6587ff');
@@ -206,6 +206,7 @@ export default function App() {
   // --- Object Control System state & refs ---
   const historyRef = useRef<HistoryManager>(new HistoryManager(100));
   const [historyStatus, setHistoryStatus] = useState<HistoryStatus>(() => historyRef.current.getStatus());
+  const partBaselineRef = useRef(new Map<string, { geometry: THREE.BufferGeometry; material: THREE.Material | THREE.Material[]; transform: ReturnType<typeof captureTransform> }>());
   const selectionRef = useRef<SelectionState<THREE.Mesh>>({ items: [], active: null });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [, setSceneRevision] = useState(0);
@@ -447,6 +448,15 @@ export default function App() {
   }, []);
 
   const applySelection = useCallback((next: SelectionState<THREE.Mesh>, statusMessage?: string) => {
+    next.items.forEach((mesh) => {
+      if (!partBaselineRef.current.has(mesh.uuid)) {
+        partBaselineRef.current.set(mesh.uuid, {
+          geometry: mesh.geometry.clone(),
+          material: Array.isArray(mesh.material) ? mesh.material.map((item) => item.clone()) : mesh.material.clone(),
+          transform: captureTransform(mesh),
+        });
+      }
+    });
     selectionRef.current = next;
     selectedRef.current = next.active;
     setSelectedIds(next.items.map((m) => m.uuid));
@@ -1870,8 +1880,8 @@ export default function App() {
   const selectMergedPart=(index:number)=>{const owner=objectsRef.current.find(mesh=>mesh.userData.isMergedMesh);const parts=owner?.userData.sourceParts as THREE.Mesh[]|undefined;const part=parts?.[index];if(!owner||!part)return;selectedRef.current=part;setSelectedName(part.name);setPosition({x:part.position.x,y:part.position.y,z:part.position.z});const bounds=new THREE.Box3().setFromObject(part);const size=bounds.getSize(new THREE.Vector3());const mat=Array.isArray(part.material)?part.material[0]:part.material;setInspector({length:Number(size.x.toFixed(3)),breadth:Number(size.z.toFixed(3)),height:Number(size.y.toFixed(3)),opacity:mat.opacity,color:'#'+(mat as THREE.MeshStandardMaterial).color.getHexString()});setIsTextSelected(false);setStatus('Selected '+part.name+'. Transform edits rebuild the merged preview.');};
   const updatePositionAxis=(axis:'x'|'y'|'z',value:number)=>{const selected=selectedRef.current;if(!selected||!Number.isFinite(value))return;const owner=selected.userData.mergeOwner as THREE.Mesh|undefined;const previous=selected.position[axis];selected.position[axis]=value;setPosition(p=>({...p,[axis]:value}));if(owner){rebuildMergedPreview(owner);setMeshParts((owner.userData.sourceParts as THREE.Mesh[]).map(part=>({name:part.name,position:part.position.clone()})));setStatus('Merged preview updated from source-part transform.');}else if(selected.userData.isMergedMesh){const parts=selected.userData.sourceParts as THREE.Mesh[]|undefined;if(parts){const delta=value-previous;parts.forEach(part=>{part.position[axis]+=delta;});rebuildMergedPreview(selected);setMeshParts(parts.map(part=>({name:part.name,position:part.position.clone()})));}}};
 
-  const beginMeshEdit=()=>{const mesh=selectedRef.current;if(!mesh){setStatus('Select a mesh part before entering Mesh Edit');return;}if(meshEditBackupRef.current)return;const material=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();meshEditBackupRef.current={mesh,geometry:mesh.geometry.clone(),material};const ghost=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();(Array.isArray(ghost)?ghost:[ghost]).forEach(m=>{m.transparent=true;m.opacity=0.42;m.depthWrite=false;(m as THREE.Material & {wireframe?:boolean}).wireframe=true;});const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=ghost;mesh.userData.meshEditActive=true;mesh.userData.collisionEnabled=false;setMeshEditActive(true);setStatus('Mesh edit active. Collision flag paused; this viewport has no live physics simulation yet.');};
-  const finishMeshEdit=(accept:boolean)=>{const backup=meshEditBackupRef.current;if(!backup)return;const mesh=backup.mesh;if(!accept){mesh.geometry.dispose();mesh.geometry=backup.geometry;}else{backup.geometry.dispose();mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();}const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=backup.material;mesh.userData.meshEditActive=false;mesh.userData.collisionEnabled=true;meshEditBackupRef.current=null;setMeshEditActive(false);setStatus(accept?'Mesh changes applied. Solid display restored.':'Mesh changes cancelled and original geometry restored.');};
+  const beginMeshEdit=()=>{const mesh=selectedRef.current;if(!mesh){setStatus('Select a mesh part before entering Mesh Edit');return;}if(meshEditBackupRef.current)return;const material=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();meshEditBackupRef.current={mesh,geometry:mesh.geometry.clone(),material,transform:captureTransform(mesh)};const ghost=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();(Array.isArray(ghost)?ghost:[ghost]).forEach(m=>{m.transparent=true;m.opacity=0.42;m.depthWrite=false;(m as THREE.Material & {wireframe?:boolean}).wireframe=true;});const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=ghost;mesh.userData.meshEditActive=true;mesh.userData.collisionEnabled=false;setMeshEditActive(true);setStatus('Mesh edit active. Collision flag paused; this viewport has no live physics simulation yet.');};
+  const finishMeshEdit=(accept:boolean)=>{const backup=meshEditBackupRef.current;if(!backup)return;const mesh=backup.mesh;if(!accept){mesh.geometry.dispose();mesh.geometry=backup.geometry;mesh.position.set(...backup.transform.position);mesh.quaternion.set(...backup.transform.quaternion);mesh.scale.set(...backup.transform.scale);}else{mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();}const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=backup.material;mesh.userData.meshEditActive=false;mesh.userData.collisionEnabled=true;meshEditBackupRef.current=null;setMeshEditActive(false);if(accept){historyRef.current.push(new ApplyTransformCommand(`Edit mesh ${mesh.name}`,mesh,backup.geometry,backup.transform,()=>{setMeshGeometryRevision(value=>value+1);syncInspectorFromActive(mesh);syncSelectionVisuals();}));}else{backup.geometry.dispose();}setMeshGeometryRevision(value=>value+1);setStatus(accept?'Mesh changes applied. Undo restores the previous geometry.':'Mesh changes cancelled and original geometry restored.');};
   const replaceEditedGeometry=(next:THREE.BufferGeometry)=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh||!meshEditActive){next.dispose();return;}mesh.geometry.dispose();mesh.geometry=next;mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();setMeshGeometryRevision(value=>value+1);};
   const subdivideSelectedMesh=()=>{const mesh=meshEditBackupRef.current?.mesh;if(mesh){const count=mesh.geometry.getAttribute('position').count;if(count*4>250000){setStatus('Subdivision stopped to protect browser memory. Reduce mesh density first.');return;}replaceEditedGeometry(subdivideMeshGeometry(mesh.geometry));setStatus('Subdivide complete: each triangle split into four.');}};
   const applyMeshScale=()=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh)return;mesh.geometry.applyMatrix4(new THREE.Matrix4().makeScale(mesh.scale.x,mesh.scale.y,mesh.scale.z));mesh.scale.set(1,1,1);mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();setMeshGeometryRevision(value=>value+1);setStatus('Object scale applied to mesh vertices.');};
@@ -1914,9 +1924,10 @@ export default function App() {
   };
 
   const updateSelectedMaterial = (patch: Partial<typeof inspector>) => {
-    const targets = selectionRef.current.items.filter((m) => !m.userData.locked);
-    if (targets.length === 0) return;
-    const activeMesh = selectionRef.current.active ?? targets[0];
+    const activeMesh = selectionRef.current.active;
+    if (!activeMesh || activeMesh.userData.locked) return;
+    // Material edits are deliberately scoped to the active mesh part, never every selected sibling.
+    const targets = [activeMesh];
     const activeMat = (Array.isArray(activeMesh.material) ? activeMesh.material[0] : activeMesh.material) as THREE.MeshStandardMaterial;
 
     if (patch.color) {
@@ -2264,6 +2275,37 @@ export default function App() {
     }
     syncInspectorFromActive(mesh);
     syncSelectionVisuals();
+  };
+
+  const resetSelectedPart = () => {
+    const mesh = selectionRef.current.active;
+    if (!mesh || mesh.userData.locked) { setStatus('Select an unlocked model part before resetting it.'); return; }
+    const baseline = partBaselineRef.current.get(mesh.uuid);
+    if (!baseline) { setStatus('No original state was captured for this part. Select it before editing, then try Reset.'); return; }
+    const captureState = () => ({
+      geometry: mesh.geometry.clone(),
+      material: Array.isArray(mesh.material) ? mesh.material.map((item) => item.clone()) : mesh.material.clone(),
+      transform: captureTransform(mesh),
+    });
+    const before = captureState();
+    const applyState = (state: { geometry: THREE.BufferGeometry; material: THREE.Material | THREE.Material[]; transform: ReturnType<typeof captureTransform> }) => {
+      mesh.geometry.dispose();
+      mesh.geometry = state.geometry.clone();
+      const current = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      current.forEach((item) => item.dispose());
+      mesh.material = Array.isArray(state.material) ? state.material.map((item) => item.clone()) : state.material.clone();
+      mesh.position.set(...state.transform.position);
+      mesh.quaternion.set(...state.transform.quaternion);
+      mesh.scale.set(...state.transform.scale);
+      mesh.updateMatrixWorld(true);
+      setMeshGeometryRevision((value) => value + 1);
+      syncInspectorFromActive(mesh);
+      syncSelectionVisuals();
+    };
+    applyState(baseline);
+    const after = captureState();
+    historyRef.current.push(new PropertyCommand(`Reset part ${mesh.name}`, before, after, applyState));
+    setStatus(`Reset ${mesh.name} to its state when first selected.`);
   };
 
   const resetSelectedTransform = (channels: { position?: boolean; rotation?: boolean; scale?: boolean } = { position: true, rotation: true, scale: true }) => {
@@ -3077,6 +3119,10 @@ export default function App() {
               <button onClick={resetCursor3D} title="Reset 3D Cursor to origin (Shift+Right-Click places cursor)">
                 ⊕
               </button>
+              <span className="stage-divider" />
+              <button disabled={!historyStatus.canUndo} onClick={handleUndo} title={historyStatus.undoLabel ? `Undo: ${historyStatus.undoLabel}` : 'Undo'}>↶ Undo</button>
+              <button disabled={!historyStatus.canRedo} onClick={handleRedo} title={historyStatus.redoLabel ? `Redo: ${historyStatus.redoLabel}` : 'Redo'}>↷ Redo</button>
+              <button disabled={!selectionRef.current.active || Boolean(selectionRef.current.active?.userData.locked)} onClick={resetSelectedPart} title="Reset active model part to its first-selected state">Reset Part</button>
               <span className="stage-divider" />
               <button className={cameraView === 'perspective' ? 'control-active' : ''} onClick={() => setCameraPreset('perspective')}>Persp</button>
               <button className={cameraView === 'top' ? 'control-active' : ''} onClick={() => setCameraPreset('top')}>Top</button>
