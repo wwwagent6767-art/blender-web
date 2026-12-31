@@ -10,7 +10,6 @@ part.updateMatrixWorld(true);
 
 const plan = planReferenceImageForMeshPart(
   part,
-  new THREE.Vector3(3, 2, -1),
   new THREE.Vector3(0, 0, 1),
   1600,
   900,
