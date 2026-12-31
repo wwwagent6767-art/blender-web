@@ -2311,6 +2311,42 @@ export default function App() {
     setStatus(`Reset ${mesh.name} to its state when first selected.`);
   };
 
+  const resetSelectedSize = () => {
+    const mesh = selectionRef.current.active;
+    if (!mesh || mesh.userData.locked) { setStatus('Select an unlocked part before resetting its size.'); return; }
+    const baseline = partBaselineRef.current.get(mesh.uuid);
+    if (!baseline) { setStatus('Select the part first so its original size can be captured.'); return; }
+    const before = captureTransform(mesh);
+    const after = { ...before, scale: [...baseline.transform.scale] as [number, number, number] };
+    if (transformsEqual(before, after)) { setStatus('Part size is already at its original scale.'); return; }
+    mesh.scale.set(...after.scale);
+    mesh.updateMatrixWorld(true);
+    historyRef.current.push(new TransformCommand('Reset size ' + mesh.name, [{ object: mesh, before, after }], () => {
+      syncInspectorFromActive(mesh); syncSelectionVisuals();
+    }));
+    syncInspectorFromActive(mesh); syncSelectionVisuals();
+    setStatus('Reset size only. Shape, material, position and rotation were preserved.');
+  };
+
+  const resetSelectedShape = () => {
+    const mesh = selectionRef.current.active;
+    if (!mesh || mesh.userData.locked) { setStatus('Select an unlocked part before resetting its shape.'); return; }
+    const baseline = partBaselineRef.current.get(mesh.uuid);
+    if (!baseline) { setStatus('Select the part first so its original shape can be captured.'); return; }
+    const beforeGeometry = mesh.geometry.clone();
+    const beforeTransform = captureTransform(mesh);
+    mesh.geometry.dispose();
+    mesh.geometry = baseline.geometry.clone();
+    mesh.geometry.computeVertexNormals(); mesh.geometry.computeBoundingBox(); mesh.geometry.computeBoundingSphere();
+    mesh.updateMatrixWorld(true);
+    historyRef.current.push(new ApplyTransformCommand('Reset shape ' + mesh.name, mesh, beforeGeometry, beforeTransform, () => {
+      setMeshGeometryRevision(value => value + 1); syncInspectorFromActive(mesh); syncSelectionVisuals();
+    }));
+    setMeshGeometryRevision(value => value + 1);
+    syncInspectorFromActive(mesh); syncSelectionVisuals();
+    setStatus('Reset shape only. Size, position, rotation and material were preserved.');
+  };
+
   const resetSelectedTransform = (channels: { position?: boolean; rotation?: boolean; scale?: boolean } = { position: true, rotation: true, scale: true }) => {
     const targets = selectionRef.current.items.filter((m) => !m.userData.locked);
     if (targets.length === 0) return;
@@ -3260,7 +3296,7 @@ export default function App() {
                      ))}
                    </div>
                    <div className="floating-inspector-section">
-                     <span>SCALE</span>
+                     <span>PART SIZE · SCALE</span>
                      <div className="floating-section-tools">
                        <label className="uniform-toggle" title="Toggle uniform scaling"><input type="checkbox" checked={uniformScale} onChange={(e) => setUniformScale(e.target.checked)} /> Uniform</label>
                        <button onClick={() => resetSelectedTransform({ scale: true })} title="Reset Scale (Alt+S)">↺</button>
@@ -3273,7 +3309,7 @@ export default function App() {
                        </label>
                      ))}
                    </div>
-                   <div className="floating-inspector-section"><span>DIMENSIONS</span></div>
+                   <div className="floating-inspector-section"><span>PART SIZE · DIMENSIONS</span><button disabled={transformState.locked} onClick={resetSelectedSize} title="Restore original dimensions without changing mesh shape">Reset Size</button></div>
                    <div className="floating-inspector-grid">
                      <label>X · Length<input type="number" min="0.001" step="any" disabled={transformState.locked} value={dimensionDrafts.length} onChange={event => setDimensionDrafts(current => ({ ...current, length: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.length); if (dimensionDrafts.length.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('x', value); else setDimensionDrafts(current => ({ ...current, length: inspector.length.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
                      <label>Z · Breadth<input type="number" min="0.001" step="any" disabled={transformState.locked} value={dimensionDrafts.breadth} onChange={event => setDimensionDrafts(current => ({ ...current, breadth: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.breadth); if (dimensionDrafts.breadth.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('z', value); else setDimensionDrafts(current => ({ ...current, breadth: inspector.breadth.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
@@ -3314,7 +3350,7 @@ export default function App() {
             <button className={rightTab === 'assistant' ? 'active' : ''} onClick={() => setRightTab('assistant')}>AI Rig</button>
           </div>
 
-          {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.modelId?'Model part · '+selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select a mesh object or model part'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{selectedRef.current?.userData.isMergedMesh && meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><label className="mesh-vector-toggle"><input type="checkbox" checked={showMeshVectorPoints} onChange={event=>setShowMeshVectorPoints(event.target.checked)}/> <span><b>Mesh Vector Points</b><small>Show draggable corners, edge midpoints and face points</small></span></label><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
+          {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.modelId?'Model part · '+selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select a mesh object or model part'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{selectedRef.current?.userData.isMergedMesh && meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><label className="mesh-vector-toggle"><input type="checkbox" checked={showMeshVectorPoints} onChange={event=>setShowMeshVectorPoints(event.target.checked)}/> <span><b>Mesh Vector Points</b><small>Show draggable corners, edge midpoints and face points</small></span></label><div className="panel-heading">PART SHAPE · GEOMETRY</div><button className="model-action" onClick={resetSelectedShape}>Reset Shape</button><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
 
            {rightTab === 'object' && (
              <div className="object-tab-panel">
