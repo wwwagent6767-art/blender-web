@@ -2348,18 +2348,23 @@ export default function App() {
     if (!mesh || mesh.userData.locked) { setStatus('Select an unlocked part before resetting its shape.'); return; }
     const baseline = partBaselineRef.current.get(mesh.uuid);
     if (!baseline) { setStatus('Select the part first so its original shape can be captured.'); return; }
-    const beforeGeometry = mesh.geometry.clone();
-    const beforeTransform = captureTransform(mesh);
+    const isEditingThisMesh = meshEditBackupRef.current?.mesh === mesh;
+    const beforeGeometry = isEditingThisMesh ? null : mesh.geometry.clone();
+    const beforeTransform = isEditingThisMesh ? null : captureTransform(mesh);
     mesh.geometry.dispose();
     mesh.geometry = baseline.geometry.clone();
     mesh.geometry.computeVertexNormals(); mesh.geometry.computeBoundingBox(); mesh.geometry.computeBoundingSphere();
     mesh.updateMatrixWorld(true);
-    historyRef.current.push(new ApplyTransformCommand('Reset shape ' + mesh.name, mesh, beforeGeometry, beforeTransform, () => {
-      setMeshGeometryRevision(value => value + 1); syncInspectorFromActive(mesh); syncSelectionVisuals();
-    }));
+    if (beforeGeometry && beforeTransform) {
+      historyRef.current.push(new ApplyTransformCommand('Reset shape ' + mesh.name, mesh, beforeGeometry, beforeTransform, () => {
+        setMeshGeometryRevision(value => value + 1); syncInspectorFromActive(mesh); syncSelectionVisuals();
+      }));
+    }
     setMeshGeometryRevision(value => value + 1);
     syncInspectorFromActive(mesh); syncSelectionVisuals();
-    setStatus('Reset shape only. Size, position, rotation and material were preserved.');
+    setStatus(isEditingThisMesh
+      ? 'Reset shape inside Mesh Edit. Apply commits it as one undoable geometry change; Cancel restores the prior shape.'
+      : 'Reset shape only. Size, position, rotation and material were preserved.');
   };
 
   const resetSelectedTransform = (channels: { position?: boolean; rotation?: boolean; scale?: boolean } = { position: true, rotation: true, scale: true }) => {
