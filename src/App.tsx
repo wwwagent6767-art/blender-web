@@ -3018,6 +3018,7 @@ export default function App() {
           <button className="top-button" disabled={!historyStatus.canRedo} title={historyStatus.redoLabel ? `Redo: ${historyStatus.redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'} onClick={handleRedo}>↷ Redo</button>
           <button className="top-button" onClick={saveSceneFile}>Save Scene</button>
           <button className="top-button clear-screen-button" onClick={clearScreen} disabled={!objectCount} title="Remove unlocked scene objects. Undo restores them.">Clear Screen</button>
+          <button className="top-button" onClick={resetSelectedPart} disabled={!selectionRef.current.active || Boolean(selectionRef.current.active?.userData.locked)} title="Restore the active model part to its first-selected state">Reset Part</button>
           <button className="top-button" onClick={() => sceneFileInputRef.current?.click()}>Open Scene</button>
           <button className="top-button" onClick={() => mergeObjects()}>Boolean Union</button>
           {meshTabAvailable && <button className={showMeshTab?'top-button mesh-tab-active':'top-button'} onClick={()=>setShowMeshTab(v=>!v)}>Mesh</button>}
@@ -3119,10 +3120,6 @@ export default function App() {
               <button onClick={resetCursor3D} title="Reset 3D Cursor to origin (Shift+Right-Click places cursor)">
                 ⊕
               </button>
-              <span className="stage-divider" />
-              <button disabled={!historyStatus.canUndo} onClick={handleUndo} title={historyStatus.undoLabel ? `Undo: ${historyStatus.undoLabel}` : 'Undo'}>↶ Undo</button>
-              <button disabled={!historyStatus.canRedo} onClick={handleRedo} title={historyStatus.redoLabel ? `Redo: ${historyStatus.redoLabel}` : 'Redo'}>↷ Redo</button>
-              <button disabled={!selectionRef.current.active || Boolean(selectionRef.current.active?.userData.locked)} onClick={resetSelectedPart} title="Reset active model part to its first-selected state">Reset Part</button>
               <span className="stage-divider" />
               <button className={cameraView === 'perspective' ? 'control-active' : ''} onClick={() => setCameraPreset('perspective')}>Persp</button>
               <button className={cameraView === 'top' ? 'control-active' : ''} onClick={() => setCameraPreset('top')}>Top</button>
