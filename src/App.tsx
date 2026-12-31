@@ -177,6 +177,7 @@ export default function App() {
   const [polygonPointCount,setPolygonPointCount]=useState(0);
   const polygonPointsRef=useRef<THREE.Vector2[]>([]);
   const meshEditBackupRef=useRef<{mesh:THREE.Mesh;geometry:THREE.BufferGeometry;material:THREE.Material|THREE.Material[];transform:ReturnType<typeof captureTransform>}|null>(null);
+  const sizeDragRef=useRef<{mesh:THREE.Mesh;before:ReturnType<typeof captureTransform>}|null>(null);
   const [tool, setTool] = useState<ToolMode>('select');
   const [shape, setShape] = useState<ShapeKind>('box');
   const [color, setColor] = useState('#6587ff');
@@ -1895,7 +1896,24 @@ export default function App() {
 
   const updateTextStyle = (patch: Partial<typeof textStyle>) => { const next = { ...textStyle, ...patch }; setTextStyle(next); textStyleRef.current = next; const mesh = selectedRef.current; if (mesh?.userData.isText) { const canvas = mesh.userData.textCanvas as HTMLCanvasElement; const ctx = canvas.getContext('2d'); if (ctx) { ctx.clearRect(0,0,canvas.width,canvas.height); ctx.globalAlpha=next.opacity; ctx.fillStyle=next.color; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.font=`${next.italic?'italic ':''}${next.bold?'700 ':'400 '}${next.fontSize}px ${next.fontFamily}`; ctx.fillText((mesh.userData.textValue as string)||textValueRef.current,512,128,960); if(next.underline)ctx.fillRect(80,190,864,5); } (mesh.userData.textTexture as THREE.CanvasTexture).needsUpdate=true; } };
 
-  const updateSelectedDimension = (axis: 'x' | 'y' | 'z', value: number) => {
+  const beginSizeDrag = () => {
+    const mesh = selectionRef.current.active;
+    if (mesh && !mesh.userData.locked) sizeDragRef.current = { mesh, before: captureTransform(mesh) };
+  };
+
+  const finishSizeDrag = () => {
+    const drag = sizeDragRef.current;
+    sizeDragRef.current = null;
+    if (!drag || drag.mesh !== selectionRef.current.active) return;
+    const after = captureTransform(drag.mesh);
+    if (!transformsEqual(drag.before, after)) {
+      historyRef.current.push(new TransformCommand('Resize ' + drag.mesh.name, [{ object: drag.mesh, before: drag.before, after }], () => {
+        syncInspectorFromActive(selectionRef.current.active); syncSelectionVisuals();
+      }));
+    }
+  };
+
+  const updateSelectedDimension = (axis: 'x' | 'y' | 'z', value: number, recordHistory = true) => {
     const mesh = selectedRef.current;
     if (!mesh || mesh.userData.locked || !Number.isFinite(value) || value <= 0) return;
     mesh.geometry.computeBoundingBox();
@@ -1914,13 +1932,10 @@ export default function App() {
     }
     mesh.updateMatrixWorld(true);
     const after = captureTransform(mesh);
-    if (!transformsEqual(before, after)) {
-      historyRef.current.push(
-        new TransformCommand(`Resize ${mesh.name}`, [{ object: mesh, before, after }], () => {
-          syncInspectorFromActive(selectionRef.current.active);
-          syncSelectionVisuals();
-        }),
-      );
+    if (recordHistory && !sizeDragRef.current && !transformsEqual(before, after)) {
+      historyRef.current.push(new TransformCommand(`Resize ${mesh.name}`, [{ object: mesh, before, after }], () => {
+        syncInspectorFromActive(selectionRef.current.active); syncSelectionVisuals();
+      }));
     }
     syncInspectorFromActive(mesh);
     syncSelectionVisuals();
@@ -3310,6 +3325,11 @@ export default function App() {
                      ))}
                    </div>
                    <div className="floating-inspector-section"><span>PART SIZE · DIMENSIONS</span><button disabled={transformState.locked} onClick={resetSelectedSize} title="Restore original dimensions without changing mesh shape">Reset Size</button></div>
+                   <div className="part-size-sliders">
+                     <label>X · Length <b>{inspector.length.toFixed(3)}</b><input type="range" min="0.05" max="10" step="0.01" disabled={transformState.locked} value={Math.min(10, Math.max(0.05, inspector.length))} onPointerDown={beginSizeDrag} onPointerUp={finishSizeDrag} onPointerCancel={finishSizeDrag} onChange={event => updateSelectedDimension('x', Number(event.target.value), !sizeDragRef.current)} /></label>
+                     <label>Z · Breadth <b>{inspector.breadth.toFixed(3)}</b><input type="range" min="0.05" max="10" step="0.01" disabled={transformState.locked} value={Math.min(10, Math.max(0.05, inspector.breadth))} onPointerDown={beginSizeDrag} onPointerUp={finishSizeDrag} onPointerCancel={finishSizeDrag} onChange={event => updateSelectedDimension('z', Number(event.target.value), !sizeDragRef.current)} /></label>
+                     <label>Y · Height <b>{inspector.height.toFixed(3)}</b><input type="range" min="0.05" max="10" step="0.01" disabled={transformState.locked} value={Math.min(10, Math.max(0.05, inspector.height))} onPointerDown={beginSizeDrag} onPointerUp={finishSizeDrag} onPointerCancel={finishSizeDrag} onChange={event => updateSelectedDimension('y', Number(event.target.value), !sizeDragRef.current)} /></label>
+                   </div>
                    <div className="floating-inspector-grid">
                      <label>X · Length<input type="number" min="0.001" step="any" disabled={transformState.locked} value={dimensionDrafts.length} onChange={event => setDimensionDrafts(current => ({ ...current, length: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.length); if (dimensionDrafts.length.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('x', value); else setDimensionDrafts(current => ({ ...current, length: inspector.length.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
                      <label>Z · Breadth<input type="number" min="0.001" step="any" disabled={transformState.locked} value={dimensionDrafts.breadth} onChange={event => setDimensionDrafts(current => ({ ...current, breadth: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.breadth); if (dimensionDrafts.breadth.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('z', value); else setDimensionDrafts(current => ({ ...current, breadth: inspector.breadth.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
