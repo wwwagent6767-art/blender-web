@@ -411,7 +411,8 @@ export default function App() {
 
   const applyReferenceImageToSelectedSurface = useCallback(() => {
     const mesh = selectedRef.current; const reference = referenceImage; const hit = lastSurfaceHit;
-    if (!mesh || !reference || !hit || hit.objectId !== mesh.uuid || !hit.localNormal) {
+    const localNormal = hit?.localNormal;
+    if (!mesh || !reference || !hit || hit.objectId !== mesh.uuid || !localNormal) {
       setStatus('Select one model part, click that part, then choose a reference image.');
       return;
     }
@@ -425,7 +426,7 @@ export default function App() {
         setStatus('Applying reference image to the tracked ' + hit.side + ' face…');
         const worldNormal = hit.worldNormal
           ? new THREE.Vector3(...hit.worldNormal).normalize()
-          : new THREE.Vector3(...hit.localNormal).transformDirection(mesh.matrixWorld).normalize();
+          : new THREE.Vector3(...localNormal).transformDirection(mesh.matrixWorld).normalize();
         const plan = planReferenceImageForMeshPart(mesh, worldNormal, image.naturalWidth, image.naturalHeight, new THREE.Vector3(...hit.worldPosition));
         const crop = plan.crop;
         const canvas = document.createElement('canvas');
