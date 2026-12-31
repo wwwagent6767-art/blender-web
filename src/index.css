@@ -1107,3 +1107,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .reference-match-result{display:flex;flex-direction:column;gap:4px;margin-top:4px;padding-top:7px;border-top:1px solid #465568}
 .reference-match-result b{font-size:10px;color:#f2b47f}
 .reference-match-result span{font-size:9px;color:#c2cedb;text-transform:capitalize}
+
+/* Independent part-size controls */
+.part-size-sliders{display:flex;flex-direction:column;gap:9px;margin:8px 2px 12px}
+.part-size-sliders label{display:grid;grid-template-columns:1fr auto;gap:5px 8px;align-items:center;color:#aeb6c1;font-size:10px}
+.part-size-sliders label b{color:#e3a16d;font-variant-numeric:tabular-nums}
+.part-size-sliders input[type=range]{grid-column:1/-1;width:100%;accent-color:#d5dbe3}

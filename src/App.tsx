@@ -3,6 +3,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
+import { SkeletonManager } from './animation/SkeletonManager';
+import { bindGeometryToHumanoid, createHumanoidBoneDescriptor } from './animation/AnatomicalRig';
+import { inspectManifoldGeometry } from './geometry/ManifoldGeometry';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ADDITION, Brush, Evaluator } from 'three-bvh-csg';
 import {
@@ -70,6 +73,8 @@ import { addModifier, applyModifier, getModifiers, moveModifier, removeModifier,
 import { setOriginToCenterOfMass, setOriginToCursor, setOriginToGeometry } from './editor/originOps';
 import { SurfaceInteractionTracker, type SurfaceHitRecord } from './editor/surfaceTracker';
 import { analyzeReferenceImage, matchReferenceToSurface, SurfaceRigApplier, type ReferenceImageAnalysis, type SurfaceMatch, type RigFitResult, type SurfaceRig } from './editor/referenceRig';
+import { planReferenceImageForMeshPart } from './editor/referenceImageProjection';
+import { adaptiveRiggingAssistant, type RiggingAction, type RiggingSuggestion, type RiggingContext } from './ml/MLMaster';
 
 type ShapeKind = 'rectangle' | 'square' | 'circle' | 'ellipse' | 'triangle' | 'rightTriangle' | 'diamond' | 'pentagon' | 'hexagon' | 'octagon' | 'star' | 'arrow' | 'box' | 'sphere' | 'cylinder' | 'cone' | 'triangularPrism' | 'squarePyramid' | 'tetrahedron' | 'octahedron' | 'dodecahedron' | 'capsule';
 type ToolMode = 'select' | 'move' | 'rotate' | 'scale' | 'boxSelect' | 'circleSelect' | 'add' | 'brush' | 'text' | 'polygon';
@@ -171,7 +176,8 @@ export default function App() {
   const [customSmooth,setCustomSmooth]=useState(false);
   const [polygonPointCount,setPolygonPointCount]=useState(0);
   const polygonPointsRef=useRef<THREE.Vector2[]>([]);
-  const meshEditBackupRef=useRef<{mesh:THREE.Mesh;geometry:THREE.BufferGeometry;material:THREE.Material|THREE.Material[]}|null>(null);
+  const meshEditBackupRef=useRef<{mesh:THREE.Mesh;geometry:THREE.BufferGeometry;material:THREE.Material|THREE.Material[];transform:ReturnType<typeof captureTransform>}|null>(null);
+  const sizeDragRef=useRef<{mesh:THREE.Mesh;before:ReturnType<typeof captureTransform>}|null>(null);
   const [tool, setTool] = useState<ToolMode>('select');
   const [shape, setShape] = useState<ShapeKind>('box');
   const [color, setColor] = useState('#6587ff');
@@ -201,6 +207,7 @@ export default function App() {
   // --- Object Control System state & refs ---
   const historyRef = useRef<HistoryManager>(new HistoryManager(100));
   const [historyStatus, setHistoryStatus] = useState<HistoryStatus>(() => historyRef.current.getStatus());
+  const partBaselineRef = useRef(new Map<string, { geometry: THREE.BufferGeometry; material: THREE.Material | THREE.Material[]; transform: ReturnType<typeof captureTransform> }>());
   const selectionRef = useRef<SelectionState<THREE.Mesh>>({ items: [], active: null });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [, setSceneRevision] = useState(0);
@@ -242,7 +249,89 @@ export default function App() {
 
   const bumpScene = useCallback(() => setSceneRevision((v) => v + 1), []);
 
+  const getAdaptiveRiggingContext = useCallback((overrides: Partial<RiggingContext> = {}): RiggingContext => {
+    const selected = selectedRef.current;
+    const positionAttribute = selected?.geometry.getAttribute('position');
+    return {
+      boneCount: Number(selected?.userData.boneCount ?? 0),
+      jointCount: Number(selected?.userData.jointCount ?? 0),
+      meshComplexity: positionAttribute?.count ?? 0,
+      isMirrored: Boolean(selected && selected.scale.x < 0),
+      hasExistingRig: Boolean(selected?.userData.rig || selected?.userData.skeleton),
+      ...overrides,
+    };
+  }, []);
+
+  const refreshAdaptiveSuggestions = useCallback(async () => {
+    setMlBusy(true);
+    try {
+      const count = await adaptiveRiggingAssistant.getFeedbackCount();
+      const suggestions = await adaptiveRiggingAssistant.getSuggestions(getAdaptiveRiggingContext(), 4);
+      setMlFeedbackCount(count);
+      setMlSuggestions(suggestions);
+      setMlMessage(count === 0 ? 'No feedback yet. Mark suggestions useful or not useful to start learning.' : count + ' feedback examples stored locally.');
+    } catch (error) {
+      setMlMessage('Learning is temporarily unavailable: ' + String(error));
+    } finally {
+      setMlBusy(false);
+    }
+  }, [getAdaptiveRiggingContext]);
+
+  const submitAdaptiveFeedback = useCallback(async (action: RiggingAction, accepted: boolean, contextOverrides: Partial<RiggingContext> = {}) => {
+    setMlBusy(true);
+    try {
+      await adaptiveRiggingAssistant.recordFeedback(action, accepted, getAdaptiveRiggingContext(contextOverrides));
+      await refreshAdaptiveSuggestions();
+    } catch (error) {
+      setMlMessage('Could not save feedback: ' + String(error));
+      setMlBusy(false);
+    }
+  }, [getAdaptiveRiggingContext, refreshAdaptiveSuggestions]);
+
+  const submitDefaultSystemFeedback = useCallback(async (accepted: boolean, contextOverrides: Partial<RiggingContext>) => {
+    setMlBusy(true);
+    try {
+      const context = getAdaptiveRiggingContext(contextOverrides);
+      await Promise.all([
+        adaptiveRiggingAssistant.recordDefaultSystemFeedback(accepted, context),
+        adaptiveRiggingAssistant.recordFeedback('default-machine-system', accepted, context),
+      ]);
+      await refreshAdaptiveSuggestions();
+    } catch (error) {
+      setMlMessage('Could not save default-system feedback: ' + String(error));
+      setMlBusy(false);
+    }
+  }, [getAdaptiveRiggingContext, refreshAdaptiveSuggestions]);
+
+  const trainAdaptiveModel = useCallback(async () => {
+    setMlBusy(true);
+    try {
+      const result = await adaptiveRiggingAssistant.train();
+      setMlMessage(result.trained ? 'Adaptive rankings recalculated from ' + result.examples + ' explicit feedback examples.' : (result.reason ?? 'More feedback is needed before training.'));
+      await refreshAdaptiveSuggestions();
+    } catch (error) {
+      setMlMessage('Model training unavailable: ' + String(error));
+    } finally {
+      setMlBusy(false);
+    }
+  }, [refreshAdaptiveSuggestions]);
+
+  const resetAdaptiveLearning = useCallback(async () => {
+    setMlBusy(true);
+    try {
+      await adaptiveRiggingAssistant.reset();
+      setMlSuggestions([]);
+      setMlFeedbackCount(0);
+      setMlMessage('Local learning history and saved model have been reset.');
+    } catch (error) {
+      setMlMessage('Reset failed: ' + String(error));
+    } finally {
+      setMlBusy(false);
+    }
+  }, []);
+
   useEffect(() => historyRef.current.subscribe(setHistoryStatus), []);
+  useEffect(() => { void refreshAdaptiveSuggestions(); }, [refreshAdaptiveSuggestions]);
   useEffect(() => { pivotModeRef.current = pivotMode; }, [pivotMode]);
   useEffect(() => { axisLockRef.current = axisLock; }, [axisLock]);
   useEffect(() => { snapSettingsRef.current = snapSettings; }, [snapSettings]);
@@ -250,7 +339,11 @@ export default function App() {
   useEffect(() => { circleRadiusRef.current = circleRadius; }, [circleRadius]);
 
   // --- Part 2: Advanced Object Management state & refs ---
-  const [rightTab, setRightTab] = useState<'scene' | 'object' | 'modifiers' | 'constraints'>('scene');
+  const [rightTab, setRightTab] = useState<'scene' | 'object' | 'modifiers' | 'constraints' | 'assistant'>('scene');
+  const [mlSuggestions, setMlSuggestions] = useState<RiggingSuggestion[]>([]);
+  const [mlFeedbackCount, setMlFeedbackCount] = useState(0);
+  const [mlMessage, setMlMessage] = useState('Collecting explicit feedback.');
+  const [mlBusy, setMlBusy] = useState(false);
   const [collections, setCollections] = useState<ObjectCollection[]>([]);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const customPivotRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
@@ -356,6 +449,15 @@ export default function App() {
   }, []);
 
   const applySelection = useCallback((next: SelectionState<THREE.Mesh>, statusMessage?: string) => {
+    next.items.forEach((mesh) => {
+      if (!partBaselineRef.current.has(mesh.uuid)) {
+        partBaselineRef.current.set(mesh.uuid, {
+          geometry: mesh.geometry.clone(),
+          material: Array.isArray(mesh.material) ? mesh.material.map((item) => item.clone()) : mesh.material.clone(),
+          transform: captureTransform(mesh),
+        });
+      }
+    });
     selectionRef.current = next;
     selectedRef.current = next.active;
     setSelectedIds(next.items.map((m) => m.uuid));
@@ -363,6 +465,105 @@ export default function App() {
     syncSelectionVisuals();
     if (statusMessage) setStatus(statusMessage);
   }, [syncInspectorFromActive, syncSelectionVisuals]);
+  const regenerateAnatomicalRig = useCallback(async () => {
+    const source = selectedRef.current;
+    if (!source || source.userData.isText) { setStatus('Select a solid mesh before generating an anatomical rig.'); return; }
+    try {
+      source.geometry.computeBoundingBox();
+      const bounds = source.geometry.boundingBox?.clone();
+      if (!bounds || bounds.isEmpty()) throw new Error('The selected mesh has no usable geometry bounds.');
+      const topologyReport = await inspectManifoldGeometry(source.geometry);
+      if (selectedRef.current !== source) return;
+      const manager = new SkeletonManager();
+      const rig = manager.buildSkeletonFromHierarchy('humanoid-' + source.uuid, createHumanoidBoneDescriptor(bounds));
+      const bound = bindGeometryToHumanoid(source.geometry, rig);
+      const validation = manager.validateSkinningAttributes(bound.geometry, rig.bones.length);
+      if (!validation.valid || validation.unnormalizedVertices > 0) { bound.geometry.dispose(); manager.dispose(); throw new Error('Generated skin weights failed validation.'); }
+      const skinned = new THREE.SkinnedMesh(bound.geometry, source.material);
+      skinned.name = source.name;
+      skinned.position.copy(source.position); skinned.quaternion.copy(source.quaternion); skinned.scale.copy(source.scale);
+      skinned.castShadow = source.castShadow; skinned.receiveShadow = source.receiveShadow; skinned.visible = source.visible;
+      skinned.userData = { ...source.userData, manifoldValidation: topologyReport, anatomicalRig: { type: 'humanoid', boneNames: rig.bones.map(bone => bone.name), generatedAt: Date.now(), weighting: 'nearest-segment inverse-distance heuristic' } };
+      skinned.add(rig.rootBone); skinned.bind(rig.skeleton);
+      const parent = source.parent ?? sceneRef.current;
+      if (!parent) throw new Error('The selected mesh is not attached to a scene.');
+      parent.add(skinned);
+      for (const child of [...source.children]) skinned.add(child);
+      parent.remove(source);
+      objectsRef.current = objectsRef.current.map(mesh => mesh === source ? skinned : mesh);
+      applySelection(selectSingle(skinned), 'Generated humanoid rig: ' + rig.bones.length + ' bones, ' + validation.vertexCount + ' weighted vertices. Manifold solid check: ' + (topologyReport.valid ? 'valid' : 'not a closed solid') + '.');
+    } catch (error) { setStatus(error instanceof Error ? error.message : 'Anatomical rig generation failed.'); }
+  }, [applySelection]);
+
+  const applyReferenceImageToSelectedSurface = useCallback(() => {
+    const mesh = selectedRef.current; const reference = referenceImage; const hit = lastSurfaceHit;
+    if (!mesh || !reference || !hit || hit.objectId !== mesh.uuid || !hit.localNormal) {
+      setStatus('Select one model part, click that part, then choose a reference image.');
+      return;
+    }
+    const image = new Image();
+    image.onload = () => {
+      let decalGeometry: THREE.BufferGeometry | null = null;
+      let texture: THREE.CanvasTexture | null = null;
+      let material: THREE.MeshStandardMaterial | null = null;
+      try {
+        mesh.updateMatrixWorld(true);
+        const worldNormal = hit.worldNormal
+          ? new THREE.Vector3(...hit.worldNormal).normalize()
+          : new THREE.Vector3(...hit.localNormal).transformDirection(mesh.matrixWorld).normalize();
+        const plan = planReferenceImageForMeshPart(mesh, worldNormal, image.naturalWidth, image.naturalHeight);
+        const crop = plan.crop;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * (crop.u1 - crop.u0)));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * (crop.v1 - crop.v0)));
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Reference texture canvas is unavailable.');
+        context.drawImage(image, image.naturalWidth * crop.u0, image.naturalHeight * crop.v0,
+          image.naturalWidth * (crop.u1 - crop.u0), image.naturalHeight * (crop.v1 - crop.v0),
+          0, 0, canvas.width, canvas.height);
+        texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.anisotropy = rendererRef.current?.capabilities.getMaxAnisotropy() ?? 1;
+        material = new THREE.MeshStandardMaterial({
+          map: texture, transparent: true, roughness: 1, metalness: 0,
+          polygonOffset: true, polygonOffsetFactor: -4, depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        decalGeometry = new DecalGeometry(mesh, plan.position, plan.orientation, plan.size);
+        decalGeometry.applyMatrix4(mesh.matrixWorld.clone().invert());
+        const previous = mesh.getObjectByName('__reference_image_decal');
+        if (previous) {
+          mesh.remove(previous);
+          previous.traverse(node => {
+            if (node instanceof THREE.Mesh) {
+              node.geometry.dispose();
+              const materials = Array.isArray(node.material) ? node.material : [node.material];
+              materials.forEach(item => item.dispose());
+            }
+          });
+        }
+        const decal = new THREE.Mesh(decalGeometry, material);
+        decal.name = '__reference_image_decal';
+        decal.renderOrder = 20;
+        mesh.add(decal);
+        mesh.userData.referenceImageApplied = true;
+        mesh.userData.referenceImageName = reference.name;
+        mesh.userData.referenceImageScope = 'selected-mesh-part';
+        mesh.userData.referenceImageCrop = crop;
+        decalGeometry = null;
+        texture = null;
+        material = null;
+        setStatus('Reference image applied across selected part: ' + reference.name);
+      } catch (error) {
+        decalGeometry?.dispose();
+        texture?.dispose();
+        material?.dispose();
+        setStatus(error instanceof Error ? error.message : 'Reference image application failed.');
+      }
+    };
+    image.onerror = () => setStatus('Could not decode the selected reference image.');
+    image.src = reference.dataUrl;
+  }, [referenceImage, lastSurfaceHit]);
   useEffect(() => { toolRef.current = tool; }, [tool]);
   useEffect(() => { shapeRef.current = shape; }, [shape]);
   useEffect(() => { colorRef.current = color; }, [color]);
@@ -1038,7 +1239,32 @@ export default function App() {
       if (hit?.object instanceof THREE.Mesh) {
         const mesh = hit.object;
         const surfaceRecord = surfaceTrackerRef.current.record(hit, camera);
-        if (surfaceRecord) { setLastSurfaceHit(surfaceRecord); const surfaceApplier = new SurfaceRigApplier(); const createdSurfaceRig = surfaceApplier.create(surfaceRecord); setSurfaceRig(createdSurfaceRig); const analysis = referenceAnalysisRef.current; if (analysis) { setReferenceMatch(matchReferenceToSurface(analysis, surfaceRecord)); setRigFitResult(surfaceApplier.fit(analysis.rig, analysis.mesh, createdSurfaceRig)); } else { setRigFitResult(null); } }
+        if (surfaceRecord) {
+           setLastSurfaceHit(surfaceRecord);
+           const surfaceApplier = new SurfaceRigApplier();
+           const createdSurfaceRig = surfaceApplier.create(surfaceRecord);
+           setSurfaceRig(createdSurfaceRig);
+           const analysis = referenceAnalysisRef.current;
+           if (analysis) {
+             setReferenceMatch(matchReferenceToSurface(analysis, surfaceRecord));
+             const localBounds = mesh.geometry.boundingBox ?? new THREE.Box3().setFromBufferAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute);
+             const localSize = localBounds.getSize(new THREE.Vector3());
+             const scale = mesh.scale;
+             const dimensions = new THREE.Vector3(localSize.x * Math.abs(scale.x), localSize.y * Math.abs(scale.y), localSize.z * Math.abs(scale.z));
+             const targetAspect = surfaceRecord.side === 'top' || surfaceRecord.side === 'bottom'
+               ? dimensions.x / Math.max(1e-4, dimensions.z)
+               : surfaceRecord.side === 'left' || surfaceRecord.side === 'right'
+                 ? dimensions.z / Math.max(1e-4, dimensions.y)
+                 : dimensions.x / Math.max(1e-4, dimensions.y);
+             const fit = surfaceApplier.fit(analysis.rig, analysis.mesh, createdSurfaceRig, targetAspect);
+             setRigFitResult(fit);
+             if (fit.shapeMismatch) {
+               setStatus('Reference shape mismatch: preserving the existing rig proportions and cropping the image instead of deforming the rig.');
+             }
+           } else {
+             setRigFitResult(null);
+           }
+         }
         if(mergeQueueRef.current.length&&!mesh.userData.isText&&!mergeQueueRef.current.includes(mesh)){pendingMergeRef.current=mesh;setMergePrompt({first:mergeQueueRef.current.map(m=>m.name).join(', '),second:mesh.name});}
         if (event.shiftKey) {
           const next = toggleSelection(selectionRef.current, mesh);
@@ -1314,14 +1540,19 @@ export default function App() {
     const scene = sceneRef.current;
     if (!scene) return;
 
-    // Build each asset as one editable mesh so existing selection, transforms,
-    // history, save/open and export paths continue to treat it as a normal object.
-    const parts: THREE.BufferGeometry[] = [];
+    // Build each asset in one click, with semantic body parts stored as separate editable meshes.
+    const partGeometries = new Map<string, THREE.BufferGeometry[]>();
+    let activePart = 'Body';
+    const addPartGeometry = (geometry: THREE.BufferGeometry) => {
+      const bucket = partGeometries.get(activePart) ?? [];
+      bucket.push(geometry);
+      partGeometries.set(activePart, bucket);
+    };
     const addEllipsoid = (x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
       const g = new THREE.SphereGeometry(1, 16, 12);
       g.scale(sx, sy, sz);
       g.translate(x, y, z);
-      parts.push(g);
+      addPartGeometry(g);
     };
     const addSegment = (
       ax: number, ay: number, az: number,
@@ -1336,7 +1567,7 @@ export default function App() {
       const orientation = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
       g.applyQuaternion(orientation);
       g.translate(midpoint.x, midpoint.y, midpoint.z);
-      parts.push(g);
+      addPartGeometry(g);
     };
 
     let label = '';
@@ -1344,9 +1575,11 @@ export default function App() {
     if (kind === 'humanSkeleton') {
       label = 'Human Skeleton';
       color = '#e5ddc8';
-      // Skull, jaw, spine and rib cage.
+      // Skull and jaw.
+      activePart = 'Head';
       addEllipsoid(0, 2.02, 0, 0.16, 0.19, 0.14);
       addEllipsoid(0, 1.88, 0, 0.11, 0.055, 0.105);
+      activePart = 'Torso';
       addSegment(0, 1.82, 0, 0, 1.05, 0, 0.045, 0.055);
       for (let i = 0; i < 7; i++) {
         const y = 1.72 - i * 0.085;
@@ -1361,16 +1594,19 @@ export default function App() {
       addEllipsoid(0, 1.0, 0, 0.2, 0.12, 0.13);
       // Shoulder girdle, arms, hands and finger rays.
       for (const side of [-1, 1]) {
+        activePart = side < 0 ? 'Left Arm' : 'Right Arm';
         addEllipsoid(side * 0.24, 1.66, 0, 0.065, 0.065, 0.065);
         addSegment(side * 0.24, 1.66, 0, side * 0.43, 1.34, 0, 0.045);
         addEllipsoid(side * 0.43, 1.34, 0, 0.05, 0.05, 0.05);
         addSegment(side * 0.43, 1.34, 0, side * 0.52, 1.02, 0, 0.035, 0.03);
+        activePart = side < 0 ? 'Left Hand' : 'Right Hand';
         addEllipsoid(side * 0.53, 0.96, 0, 0.045, 0.09, 0.035);
         for (let finger = 0; finger < 4; finger++) {
           const x = side * (0.5 + finger * 0.022);
           addSegment(x, 0.94, 0, x + side * 0.018, 0.84 - (finger % 2) * 0.025, 0, 0.012, 0.008);
         }
         // Pelvis, legs, ankles and feet.
+        activePart = side < 0 ? 'Left Leg' : 'Right Leg';
         addSegment(0, 1.02, 0, side * 0.16, 0.9, 0, 0.055);
         addEllipsoid(side * 0.16, 0.88, 0, 0.065, 0.07, 0.065);
         addSegment(side * 0.16, 0.88, 0, side * 0.18, 0.48, 0, 0.055, 0.04);
@@ -1381,22 +1617,31 @@ export default function App() {
     } else if (kind === 'humanDoll') {
       label = 'Human Doll';
       color = '#aeb9c5';
+      activePart = 'Torso';
       addEllipsoid(0, 1.48, 0, 0.27, 0.39, 0.16);
       addEllipsoid(0, 1.05, 0, 0.22, 0.2, 0.14);
+      activePart = 'Neck';
       addSegment(0, 1.78, 0, 0, 1.88, 0, 0.09);
+      activePart = 'Head';
       addEllipsoid(0, 2.04, 0, 0.17, 0.2, 0.15);
       // Simple predeclared face planes/features, deliberately mannequin-like.
       addEllipsoid(-0.065, 2.08, 0.132, 0.025, 0.022, 0.012);
       addEllipsoid(0.065, 2.08, 0.132, 0.025, 0.022, 0.012);
       addEllipsoid(0, 2.015, 0.145, 0.025, 0.04, 0.018);
+      activePart = 'Left Arm';
       addSegment(-0.27, 1.68, 0, -0.4, 1.32, 0, 0.095, 0.075);
       addSegment(-0.4, 1.32, 0, -0.43, 0.98, 0, 0.07, 0.06);
+      activePart = 'Right Arm';
       addSegment(0.27, 1.68, 0, 0.4, 1.32, 0, 0.095, 0.075);
       addSegment(0.4, 1.32, 0, 0.43, 0.98, 0, 0.07, 0.06);
+      activePart = 'Left Hand';
       addEllipsoid(-0.43, 0.92, 0.015, 0.075, 0.12, 0.065);
+      activePart = 'Right Hand';
       addEllipsoid(0.43, 0.92, 0.015, 0.075, 0.12, 0.065);
+      activePart = 'Left Leg';
       addSegment(-0.13, 0.98, 0, -0.15, 0.52, 0, 0.12, 0.095);
       addSegment(-0.15, 0.52, 0, -0.16, 0.12, 0, 0.085, 0.065);
+      activePart = 'Right Leg';
       addSegment(0.13, 0.98, 0, 0.15, 0.52, 0, 0.12, 0.095);
       addSegment(0.15, 0.52, 0, 0.16, 0.12, 0, 0.085, 0.065);
       addEllipsoid(-0.16, 0.07, 0.07, 0.105, 0.06, 0.17);
@@ -1444,33 +1689,56 @@ export default function App() {
       }
     }
 
-    const geometry = BufferGeometryUtils.mergeGeometries(parts, false);
-    parts.forEach(part => part.dispose());
-    if (!geometry) {
+    const partMeshes: THREE.Mesh[] = [];
+    const modelId = THREE.MathUtils.generateUUID();
+    let modelMinY = Number.POSITIVE_INFINITY;
+    const mergedParts = new Map<string, THREE.BufferGeometry>();
+    for (const [partName, geometries] of partGeometries) {
+      const merged = BufferGeometryUtils.mergeGeometries(geometries, false);
+      geometries.forEach(geometry => geometry.dispose());
+      if (!merged) {
+        mergedParts.forEach(geometry => geometry.dispose());
+        setStatus('Could not build model part: ' + partName);
+        return;
+      }
+      merged.computeVertexNormals();
+      merged.computeBoundingBox();
+      merged.computeBoundingSphere();
+      modelMinY = Math.min(modelMinY, merged.boundingBox?.min.y ?? 0);
+      mergedParts.set(partName, merged);
+    }
+
+    for (const [partName, geometry] of mergedParts) {
+      const material = new THREE.MeshStandardMaterial({
+        color,
+        roughness: kind === 'humanSkeleton' ? 0.72 : 0.58,
+        metalness: 0.02,
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.name = label + ' · ' + partName;
+      mesh.userData.modelId = modelId;
+      mesh.userData.modelName = label;
+      mesh.userData.modelPart = partName;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.position.y = Number.isFinite(modelMinY) ? -modelMinY : 0;
+      scene.add(mesh);
+      partMeshes.push(mesh);
+    }
+
+    if (partMeshes.length === 0) {
       setStatus('Could not build the prebuilt model geometry.');
       return;
     }
-    geometry.computeVertexNormals();
-    geometry.computeBoundingBox();
-    geometry.computeBoundingSphere();
-    const material = new THREE.MeshStandardMaterial({
-      color,
-      roughness: kind === 'humanSkeleton' ? 0.72 : 0.58,
-      metalness: 0.02,
-    });
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.name = label + ' ' + (objectsRef.current.length + 1);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    const bounds = geometry.boundingBox!;
-    mesh.position.y = -bounds.min.y;
-    scene.add(mesh);
-    objectsRef.current.push(mesh);
-    historyRef.current.push(new CreateObjectsCommand('Create ' + mesh.name, [mesh], addMeshesToScene, removeMeshesFromScene, true));
+    objectsRef.current.push(...partMeshes);
+    historyRef.current.push(new CreateObjectsCommand('Create ' + label, partMeshes, addMeshesToScene, removeMeshesFromScene, true));
     setObjectCount(objectsRef.current.length);
-    applySelection(selectSingle(mesh), 'Added ' + mesh.name + ' from the prebuilt model library.');
+    setMeshTabAvailable(true);
+    setShowMeshTab(true);
+    setMeshEditActive(false);
+    applySelection(selectSingle(partMeshes.find(part => part.userData.modelPart === 'Torso') ?? partMeshes[0]), 'Created ' + label + ' with ' + partMeshes.length + ' independently editable parts.');
     focusSelected();
-    setStatus('Added ' + mesh.name + ' · Adjust Length, Breadth and Height in the Object Inspector.');
+    setStatus('Created ' + label + ' · select Head, Neck, Torso, arms or legs independently. Mesh Vector Points can edit each part.');
   };
 
   const finishPolygon = () => {
@@ -1616,8 +1884,8 @@ export default function App() {
   const selectMergedPart=(index:number)=>{const owner=objectsRef.current.find(mesh=>mesh.userData.isMergedMesh);const parts=owner?.userData.sourceParts as THREE.Mesh[]|undefined;const part=parts?.[index];if(!owner||!part)return;selectedRef.current=part;setSelectedName(part.name);setPosition({x:part.position.x,y:part.position.y,z:part.position.z});const bounds=new THREE.Box3().setFromObject(part);const size=bounds.getSize(new THREE.Vector3());const mat=Array.isArray(part.material)?part.material[0]:part.material;setInspector({length:Number(size.x.toFixed(3)),breadth:Number(size.z.toFixed(3)),height:Number(size.y.toFixed(3)),opacity:mat.opacity,color:'#'+(mat as THREE.MeshStandardMaterial).color.getHexString()});setIsTextSelected(false);setStatus('Selected '+part.name+'. Transform edits rebuild the merged preview.');};
   const updatePositionAxis=(axis:'x'|'y'|'z',value:number)=>{const selected=selectedRef.current;if(!selected||!Number.isFinite(value))return;const owner=selected.userData.mergeOwner as THREE.Mesh|undefined;const previous=selected.position[axis];selected.position[axis]=value;setPosition(p=>({...p,[axis]:value}));if(owner){rebuildMergedPreview(owner);setMeshParts((owner.userData.sourceParts as THREE.Mesh[]).map(part=>({name:part.name,position:part.position.clone()})));setStatus('Merged preview updated from source-part transform.');}else if(selected.userData.isMergedMesh){const parts=selected.userData.sourceParts as THREE.Mesh[]|undefined;if(parts){const delta=value-previous;parts.forEach(part=>{part.position[axis]+=delta;});rebuildMergedPreview(selected);setMeshParts(parts.map(part=>({name:part.name,position:part.position.clone()})));}}};
 
-  const beginMeshEdit=()=>{const mesh=selectedRef.current;if(!mesh?.userData.isMergedMesh){setStatus('Select a Boolean Union result to edit its mesh');return;}if(meshEditBackupRef.current)return;const material=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();meshEditBackupRef.current={mesh,geometry:mesh.geometry.clone(),material};const ghost=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();(Array.isArray(ghost)?ghost:[ghost]).forEach(m=>{m.transparent=true;m.opacity=0.42;m.depthWrite=false;(m as THREE.Material & {wireframe?:boolean}).wireframe=true;});const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=ghost;mesh.userData.meshEditActive=true;mesh.userData.collisionEnabled=false;setMeshEditActive(true);setStatus('Mesh edit active. Collision flag paused; this viewport has no live physics simulation yet.');};
-  const finishMeshEdit=(accept:boolean)=>{const backup=meshEditBackupRef.current;if(!backup)return;const mesh=backup.mesh;if(!accept){mesh.geometry.dispose();mesh.geometry=backup.geometry;}else{backup.geometry.dispose();mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();}const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=backup.material;mesh.userData.meshEditActive=false;mesh.userData.collisionEnabled=true;meshEditBackupRef.current=null;setMeshEditActive(false);setStatus(accept?'Mesh changes applied. Solid display restored.':'Mesh changes cancelled and original geometry restored.');};
+  const beginMeshEdit=()=>{const mesh=selectedRef.current;if(!mesh){setStatus('Select a mesh part before entering Mesh Edit');return;}if(meshEditBackupRef.current)return;const material=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();meshEditBackupRef.current={mesh,geometry:mesh.geometry.clone(),material,transform:captureTransform(mesh)};const ghost=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();(Array.isArray(ghost)?ghost:[ghost]).forEach(m=>{m.transparent=true;m.opacity=0.42;m.depthWrite=false;(m as THREE.Material & {wireframe?:boolean}).wireframe=true;});const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=ghost;mesh.userData.meshEditActive=true;mesh.userData.collisionEnabled=false;setMeshEditActive(true);setStatus('Mesh edit active. Collision flag paused; this viewport has no live physics simulation yet.');};
+  const finishMeshEdit=(accept:boolean)=>{const backup=meshEditBackupRef.current;if(!backup)return;const mesh=backup.mesh;if(!accept){mesh.geometry.dispose();mesh.geometry=backup.geometry;mesh.position.set(...backup.transform.position);mesh.quaternion.set(...backup.transform.quaternion);mesh.scale.set(...backup.transform.scale);}else{mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();}const old=mesh.material;if(Array.isArray(old))old.forEach(m=>m.dispose());else old.dispose();mesh.material=backup.material;mesh.userData.meshEditActive=false;mesh.userData.collisionEnabled=true;meshEditBackupRef.current=null;setMeshEditActive(false);if(accept){historyRef.current.push(new ApplyTransformCommand(`Edit mesh ${mesh.name}`,mesh,backup.geometry,backup.transform,()=>{setMeshGeometryRevision(value=>value+1);syncInspectorFromActive(mesh);syncSelectionVisuals();}));}setMeshGeometryRevision(value=>value+1);setStatus(accept?'Mesh changes applied. Undo restores the previous geometry.':'Mesh changes cancelled and original geometry restored.');};
   const replaceEditedGeometry=(next:THREE.BufferGeometry)=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh||!meshEditActive){next.dispose();return;}mesh.geometry.dispose();mesh.geometry=next;mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();setMeshGeometryRevision(value=>value+1);};
   const subdivideSelectedMesh=()=>{const mesh=meshEditBackupRef.current?.mesh;if(mesh){const count=mesh.geometry.getAttribute('position').count;if(count*4>250000){setStatus('Subdivision stopped to protect browser memory. Reduce mesh density first.');return;}replaceEditedGeometry(subdivideMeshGeometry(mesh.geometry));setStatus('Subdivide complete: each triangle split into four.');}};
   const applyMeshScale=()=>{const mesh=meshEditBackupRef.current?.mesh;if(!mesh)return;mesh.geometry.applyMatrix4(new THREE.Matrix4().makeScale(mesh.scale.x,mesh.scale.y,mesh.scale.z));mesh.scale.set(1,1,1);mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingBox();mesh.geometry.computeBoundingSphere();setMeshGeometryRevision(value=>value+1);setStatus('Object scale applied to mesh vertices.');};
@@ -1628,7 +1896,24 @@ export default function App() {
 
   const updateTextStyle = (patch: Partial<typeof textStyle>) => { const next = { ...textStyle, ...patch }; setTextStyle(next); textStyleRef.current = next; const mesh = selectedRef.current; if (mesh?.userData.isText) { const canvas = mesh.userData.textCanvas as HTMLCanvasElement; const ctx = canvas.getContext('2d'); if (ctx) { ctx.clearRect(0,0,canvas.width,canvas.height); ctx.globalAlpha=next.opacity; ctx.fillStyle=next.color; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.font=`${next.italic?'italic ':''}${next.bold?'700 ':'400 '}${next.fontSize}px ${next.fontFamily}`; ctx.fillText((mesh.userData.textValue as string)||textValueRef.current,512,128,960); if(next.underline)ctx.fillRect(80,190,864,5); } (mesh.userData.textTexture as THREE.CanvasTexture).needsUpdate=true; } };
 
-  const updateSelectedDimension = (axis: 'x' | 'y' | 'z', value: number) => {
+  const beginSizeDrag = () => {
+    const mesh = selectionRef.current.active;
+    if (mesh && !mesh.userData.locked) sizeDragRef.current = { mesh, before: captureTransform(mesh) };
+  };
+
+  const finishSizeDrag = () => {
+    const drag = sizeDragRef.current;
+    sizeDragRef.current = null;
+    if (!drag || drag.mesh !== selectionRef.current.active) return;
+    const after = captureTransform(drag.mesh);
+    if (!transformsEqual(drag.before, after)) {
+      historyRef.current.push(new TransformCommand('Resize ' + drag.mesh.name, [{ object: drag.mesh, before: drag.before, after }], () => {
+        syncInspectorFromActive(selectionRef.current.active); syncSelectionVisuals();
+      }));
+    }
+  };
+
+  const updateSelectedDimension = (axis: 'x' | 'y' | 'z', value: number, recordHistory = true) => {
     const mesh = selectedRef.current;
     if (!mesh || mesh.userData.locked || !Number.isFinite(value) || value <= 0) return;
     mesh.geometry.computeBoundingBox();
@@ -1647,22 +1932,20 @@ export default function App() {
     }
     mesh.updateMatrixWorld(true);
     const after = captureTransform(mesh);
-    if (!transformsEqual(before, after)) {
-      historyRef.current.push(
-        new TransformCommand(`Resize ${mesh.name}`, [{ object: mesh, before, after }], () => {
-          syncInspectorFromActive(selectionRef.current.active);
-          syncSelectionVisuals();
-        }),
-      );
+    if (recordHistory && !sizeDragRef.current && !transformsEqual(before, after)) {
+      historyRef.current.push(new TransformCommand(`Resize ${mesh.name}`, [{ object: mesh, before, after }], () => {
+        syncInspectorFromActive(selectionRef.current.active); syncSelectionVisuals();
+      }));
     }
     syncInspectorFromActive(mesh);
     syncSelectionVisuals();
   };
 
   const updateSelectedMaterial = (patch: Partial<typeof inspector>) => {
-    const targets = selectionRef.current.items.filter((m) => !m.userData.locked);
-    if (targets.length === 0) return;
-    const activeMesh = selectionRef.current.active ?? targets[0];
+    const activeMesh = selectionRef.current.active;
+    if (!activeMesh || activeMesh.userData.locked) return;
+    // Material edits are deliberately scoped to the active mesh part, never every selected sibling.
+    const targets = [activeMesh];
     const activeMat = (Array.isArray(activeMesh.material) ? activeMesh.material[0] : activeMesh.material) as THREE.MeshStandardMaterial;
 
     if (patch.color) {
@@ -2010,6 +2293,78 @@ export default function App() {
     }
     syncInspectorFromActive(mesh);
     syncSelectionVisuals();
+  };
+
+  const resetSelectedPart = () => {
+    const mesh = selectionRef.current.active;
+    if (!mesh || mesh.userData.locked) { setStatus('Select an unlocked model part before resetting it.'); return; }
+    const baseline = partBaselineRef.current.get(mesh.uuid);
+    if (!baseline) { setStatus('No original state was captured for this part. Select it before editing, then try Reset.'); return; }
+    const captureState = () => ({
+      geometry: mesh.geometry.clone(),
+      material: Array.isArray(mesh.material) ? mesh.material.map((item) => item.clone()) : mesh.material.clone(),
+      transform: captureTransform(mesh),
+    });
+    const before = captureState();
+    const applyState = (state: { geometry: THREE.BufferGeometry; material: THREE.Material | THREE.Material[]; transform: ReturnType<typeof captureTransform> }) => {
+      mesh.geometry.dispose();
+      mesh.geometry = state.geometry.clone();
+      const current = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      current.forEach((item) => item.dispose());
+      mesh.material = Array.isArray(state.material) ? state.material.map((item) => item.clone()) : state.material.clone();
+      mesh.position.set(...state.transform.position);
+      mesh.quaternion.set(...state.transform.quaternion);
+      mesh.scale.set(...state.transform.scale);
+      mesh.updateMatrixWorld(true);
+      setMeshGeometryRevision((value) => value + 1);
+      syncInspectorFromActive(mesh);
+      syncSelectionVisuals();
+    };
+    applyState(baseline);
+    const after = captureState();
+    historyRef.current.push(new PropertyCommand(`Reset part ${mesh.name}`, before, after, applyState));
+    setStatus(`Reset ${mesh.name} to its state when first selected.`);
+  };
+
+  const resetSelectedSize = () => {
+    const mesh = selectionRef.current.active;
+    if (!mesh || mesh.userData.locked) { setStatus('Select an unlocked part before resetting its size.'); return; }
+    const baseline = partBaselineRef.current.get(mesh.uuid);
+    if (!baseline) { setStatus('Select the part first so its original size can be captured.'); return; }
+    const before = captureTransform(mesh);
+    const after = { ...before, scale: [...baseline.transform.scale] as [number, number, number] };
+    if (transformsEqual(before, after)) { setStatus('Part size is already at its original scale.'); return; }
+    mesh.scale.set(...after.scale);
+    mesh.updateMatrixWorld(true);
+    historyRef.current.push(new TransformCommand('Reset size ' + mesh.name, [{ object: mesh, before, after }], () => {
+      syncInspectorFromActive(mesh); syncSelectionVisuals();
+    }));
+    syncInspectorFromActive(mesh); syncSelectionVisuals();
+    setStatus('Reset size only. Shape, material, position and rotation were preserved.');
+  };
+
+  const resetSelectedShape = () => {
+    const mesh = selectionRef.current.active;
+    if (!mesh || mesh.userData.locked) { setStatus('Select an unlocked part before resetting its shape.'); return; }
+    const baseline = partBaselineRef.current.get(mesh.uuid);
+    if (!baseline) { setStatus('Select the part first so its original shape can be captured.'); return; }
+    const isEditingThisMesh = meshEditBackupRef.current?.mesh === mesh;
+    const beforeGeometry = isEditingThisMesh ? null : mesh.geometry.clone();
+    const beforeTransform = isEditingThisMesh ? null : captureTransform(mesh);
+    mesh.geometry.dispose();
+    mesh.geometry = baseline.geometry.clone();
+    mesh.geometry.computeVertexNormals(); mesh.geometry.computeBoundingBox(); mesh.geometry.computeBoundingSphere();
+    mesh.updateMatrixWorld(true);
+    if (beforeGeometry && beforeTransform) {
+      historyRef.current.push(new ApplyTransformCommand('Reset shape ' + mesh.name, mesh, beforeGeometry, beforeTransform, () => {
+        setMeshGeometryRevision(value => value + 1); syncInspectorFromActive(mesh); syncSelectionVisuals();
+      }));
+    }
+    setMeshGeometryRevision(value => value + 1);
+    syncInspectorFromActive(mesh); syncSelectionVisuals();
+    setStatus(isEditingThisMesh
+      ? 'Reset shape inside Mesh Edit. Apply commits it as one undoable geometry change; Cancel restores the prior shape.'
+      : 'Reset shape only. Size, position, rotation and material were preserved.');
   };
 
   const resetSelectedTransform = (channels: { position?: boolean; rotation?: boolean; scale?: boolean } = { position: true, rotation: true, scale: true }) => {
@@ -2722,6 +3077,7 @@ export default function App() {
           <button className="top-button" disabled={!historyStatus.canRedo} title={historyStatus.redoLabel ? `Redo: ${historyStatus.redoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'} onClick={handleRedo}>↷ Redo</button>
           <button className="top-button" onClick={saveSceneFile}>Save Scene</button>
           <button className="top-button clear-screen-button" onClick={clearScreen} disabled={!objectCount} title="Remove unlocked scene objects. Undo restores them.">Clear Screen</button>
+          <button className="top-button" onClick={resetSelectedPart} disabled={!selectionRef.current.active || Boolean(selectionRef.current.active?.userData.locked)} title="Restore the active model part to its first-selected state">Reset Part</button>
           <button className="top-button" onClick={() => sceneFileInputRef.current?.click()}>Open Scene</button>
           <button className="top-button" onClick={() => mergeObjects()}>Boolean Union</button>
           {meshTabAvailable && <button className={showMeshTab?'top-button mesh-tab-active':'top-button'} onClick={()=>setShowMeshTab(v=>!v)}>Mesh</button>}
@@ -2919,13 +3275,19 @@ export default function App() {
                  <span>{referenceAnalysis.rig.template.replace('-', ' ')} · {referenceAnalysis.rig.scope} scope</span>
                  <span>{referenceAnalysis.width} × {referenceAnalysis.height}px · {referenceAnalysis.rig.nodes.length} detailed reference nodes</span>
                  <small>{referenceAnalysis.warnings[0]}</small>
-                 {referenceMatch && <div className="reference-match-result"><b>Surface match: {referenceMatch.matchedSide.toUpperCase()}</b><span>{referenceMatch.decision} · {Math.round(referenceMatch.confidence * 100)}% heuristic confidence</span><small>{referenceMatch.reason}</small></div>}{surfaceRig && <div className="reference-match-result"><b>Surface Rig: {surfaceRig.nodes.length} nodes</b><span>Face {surfaceRig.sourceFaceIndex ?? 'N/A'} · {surfaceRig.side}</span>{rigFitResult && <><span>Fitted patch: {(rigFitResult.scale.u * 100).toFixed(1)}% × {(rigFitResult.scale.v * 100).toFixed(1)}% of surface</span><small>{rigFitResult.reason}</small></>}</div>}
+                 {referenceMatch && <div className="reference-match-result"><b>Surface match: {referenceMatch.matchedSide.toUpperCase()}</b><span>{referenceMatch.decision} · {Math.round(referenceMatch.confidence * 100)}% heuristic confidence</span><small>{referenceMatch.reason}</small></div>}{rigFitResult?.shapeMismatch && <div className="reference-match-result"><b>Shape mismatch detected</b><span>Rig proportions preserved · crop region calculated</span><small>The existing rig proportions are preserved. The calculated crop is used by the reference surface decal.</small><div className="mesh-action-row"><button className="paint-mode" onClick={() => void submitDefaultSystemFeedback(false, { referenceAspectRatio: referenceAnalysis.aspect, rigAspectRatio: rigFitResult.surfaceBounds.width / Math.max(1e-4, rigFitResult.surfaceBounds.height), shapeMismatch: true })}>Not useful · default</button><button className="paint-mode" onClick={() => void submitDefaultSystemFeedback(true, { referenceAspectRatio: referenceAnalysis.aspect, rigAspectRatio: rigFitResult.surfaceBounds.width / Math.max(1e-4, rigFitResult.surfaceBounds.height), shapeMismatch: true })}>Useful</button></div></div>}{surfaceRig && <div className="reference-match-result"><b>Surface Rig: {surfaceRig.nodes.length} nodes</b><span>Face {surfaceRig.sourceFaceIndex ?? 'N/A'} · {surfaceRig.side}</span>{rigFitResult && <><span>Fitted patch: {(rigFitResult.scale.u * 100).toFixed(1)}% × {(rigFitResult.scale.v * 100).toFixed(1)}% of surface</span><small>{rigFitResult.reason}</small></>}</div>}
                </div>}
                {referenceImage && <div className="reference-apply-prompt">
                  <strong>Reference image available</strong>
-                 <span>Would you like to apply your reference image to this object?</span>
-                 <div><button onClick={() => setStatus('Reference image is ready. Whole-object and surface mapping will be added in the next implementation stage.')}>Yes</button><button onClick={() => setStatus('Reference image application skipped')}>No</button></div>
-                 <small>Image mapping is not active yet. The surface tracker is recording the clicked region for the next stage.</small>
+                 <span>Apply the image across the selected model part only. The projection is fitted to that part's bounds.</span>
+                 <div><button onClick={applyReferenceImageToSelectedSurface} disabled={!lastSurfaceHit || !selectedRef.current}>Apply image</button><button onClick={() => setStatus('Reference image application skipped')}>No</button></div>
+                 <small>Only the selected mesh part is affected. The image is center-cropped to fit the part's projected bounds without stretching.</small>
+               </div>}
+               {selectedName !== 'Nothing selected' && !isTextSelected && <div className="reference-apply-prompt">
+                 <strong>ANATOMICAL RIG GENERATION</strong>
+                 <span>Generate a symmetric humanoid skeleton with automatic four-influence skin weights for the selected mesh.</span>
+                 <div><button onClick={regenerateAnatomicalRig}>Regenerate anatomical rig</button></div>
+                 <small>Best suited to humanoid meshes. This creates a structural humanoid rig, not automatic species recognition or production-quality weight painting.</small>
                </div>}
                <div className="floating-object-actions">
                  <button onClick={duplicateSelected} title="Duplicate (Shift+D)">Duplicate</button>
@@ -2954,7 +3316,7 @@ export default function App() {
                      ))}
                    </div>
                    <div className="floating-inspector-section">
-                     <span>SCALE</span>
+                     <span>PART SIZE · SCALE</span>
                      <div className="floating-section-tools">
                        <label className="uniform-toggle" title="Toggle uniform scaling"><input type="checkbox" checked={uniformScale} onChange={(e) => setUniformScale(e.target.checked)} /> Uniform</label>
                        <button onClick={() => resetSelectedTransform({ scale: true })} title="Reset Scale (Alt+S)">↺</button>
@@ -2967,7 +3329,12 @@ export default function App() {
                        </label>
                      ))}
                    </div>
-                   <div className="floating-inspector-section"><span>DIMENSIONS</span></div>
+                   <div className="floating-inspector-section"><span>PART SIZE · DIMENSIONS</span><button disabled={transformState.locked} onClick={resetSelectedSize} title="Restore original dimensions without changing mesh shape">Reset Size</button></div>
+                   <div className="part-size-sliders">
+                     <label>X · Length <b>{inspector.length.toFixed(3)}</b><input type="range" min="0.05" max="10" step="0.01" disabled={transformState.locked} value={Math.min(10, Math.max(0.05, inspector.length))} onPointerDown={beginSizeDrag} onPointerUp={finishSizeDrag} onPointerCancel={finishSizeDrag} onChange={event => updateSelectedDimension('x', Number(event.target.value), !sizeDragRef.current)} /></label>
+                     <label>Z · Breadth <b>{inspector.breadth.toFixed(3)}</b><input type="range" min="0.05" max="10" step="0.01" disabled={transformState.locked} value={Math.min(10, Math.max(0.05, inspector.breadth))} onPointerDown={beginSizeDrag} onPointerUp={finishSizeDrag} onPointerCancel={finishSizeDrag} onChange={event => updateSelectedDimension('z', Number(event.target.value), !sizeDragRef.current)} /></label>
+                     <label>Y · Height <b>{inspector.height.toFixed(3)}</b><input type="range" min="0.05" max="10" step="0.01" disabled={transformState.locked} value={Math.min(10, Math.max(0.05, inspector.height))} onPointerDown={beginSizeDrag} onPointerUp={finishSizeDrag} onPointerCancel={finishSizeDrag} onChange={event => updateSelectedDimension('y', Number(event.target.value), !sizeDragRef.current)} /></label>
+                   </div>
                    <div className="floating-inspector-grid">
                      <label>X · Length<input type="number" min="0.001" step="any" disabled={transformState.locked} value={dimensionDrafts.length} onChange={event => setDimensionDrafts(current => ({ ...current, length: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.length); if (dimensionDrafts.length.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('x', value); else setDimensionDrafts(current => ({ ...current, length: inspector.length.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
                      <label>Z · Breadth<input type="number" min="0.001" step="any" disabled={transformState.locked} value={dimensionDrafts.breadth} onChange={event => setDimensionDrafts(current => ({ ...current, breadth: event.target.value }))} onBlur={() => { const value = Number(dimensionDrafts.breadth); if (dimensionDrafts.breadth.trim() && Number.isFinite(value) && value > 0) updateSelectedDimension('z', value); else setDimensionDrafts(current => ({ ...current, breadth: inspector.breadth.toFixed(3) })); }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
@@ -3005,9 +3372,10 @@ export default function App() {
             <button className={rightTab === 'object' ? 'active' : ''} onClick={() => setRightTab('object')}>Object</button>
             <button className={rightTab === 'modifiers' ? 'active' : ''} onClick={() => setRightTab('modifiers')}>Modifiers{activeModifiers.length > 0 ? ` (${activeModifiers.length})` : ''}</button>
             <button className={rightTab === 'constraints' ? 'active' : ''} onClick={() => setRightTab('constraints')}>Constraints{activeConstraints.length > 0 ? ` (${activeConstraints.length})` : ''}</button>
+            <button className={rightTab === 'assistant' ? 'active' : ''} onClick={() => setRightTab('assistant')}>AI Rig</button>
           </div>
 
-          {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select the merged result or one of its source parts'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><label className="mesh-vector-toggle"><input type="checkbox" checked={showMeshVectorPoints} onChange={event=>setShowMeshVectorPoints(event.target.checked)}/> <span><b>Mesh Vector Points</b><small>Show draggable corners, edge midpoints and face points</small></span></label><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
+          {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.modelId?'Model part · '+selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select a mesh object or model part'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{selectedRef.current?.userData.isMergedMesh && meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><label className="mesh-vector-toggle"><input type="checkbox" checked={showMeshVectorPoints} onChange={event=>setShowMeshVectorPoints(event.target.checked)}/> <span><b>Mesh Vector Points</b><small>Show draggable corners, edge midpoints and face points</small></span></label><div className="panel-heading">PART SHAPE · GEOMETRY</div><button className="model-action" onClick={resetSelectedShape}>Reset Shape</button><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
 
            {rightTab === 'object' && (
              <div className="object-tab-panel">
@@ -3022,6 +3390,28 @@ export default function App() {
               <button className="model-action" onClick={() => createPrebuiltModel('smallAnimal')}><b>Small Animal Base</b><small>Universal compact quadruped</small></button>
             </div>
           </section>
+          {selectedRef.current?.userData.modelId && (
+            <section className="prebuilt-model-library">
+              <div className="custom-builder-heading"><strong>MODEL PARTS</strong><span>INDEPENDENT EDIT</span></div>
+              <p className="custom-builder-hint">The model was created as one complete base. Select any part to transform, texture, or edit its mesh independently.</p>
+              <div className="prebuilt-model-grid">
+                {objectsRef.current.filter(part => part.userData.modelId === selectedRef.current?.userData.modelId).map(part => (
+                  <button key={part.uuid} className="model-action" onClick={() => applySelection(selectSingle(part), 'Selected model part: ' + String(part.userData.modelPart))}>
+                    <b>{String(part.userData.modelPart)}</b><small>{part.name}</small>
+                  </button>
+                ))}
+              </div>
+              <button className="model-action" onClick={() => {
+                const parts = objectsRef.current.filter(part => part.userData.modelId === selectedRef.current?.userData.modelId);
+                if (parts.length > 0) {
+                  let next = selectSingle(parts[0]);
+                  for (const part of parts.slice(1)) next = toggleSelection(next, part);
+                  applySelection(next, 'Selected all ' + parts.length + ' parts of this model.');
+                }
+              }}>Select entire model</button>
+              <p className="panel-hint">Select a part, open Mesh Workspace, choose Manipulate Mesh, then enable Mesh Vector Points.</p>
+            </section>
+          )}
           <div className="custom-shape-builder">
             <div className="custom-builder-heading"><strong>CUSTOM SHAPE BUILDER</strong><span>PARAMETRIC</span></div>
             <p className="custom-builder-hint">Choose a solid type first. Its geometry controls then show the relevant sides or triangle detail.</p>
@@ -3326,6 +3716,33 @@ export default function App() {
                   </div>
                 ))
               )}
+            </div>
+          )}
+
+          {rightTab === 'assistant' && (
+            <div className="stack-panel">
+              <div className="panel-heading">ADAPTIVE RIGGING ASSISTANT <span>{mlFeedbackCount} SAMPLES</span></div>
+              <p className="panel-hint">Learns from explicit useful / not useful feedback. Scene geometry and object names are not uploaded. Suggestions never change a rig automatically.</p>
+              <div className="stack-add-row">
+                <button className="part2-btn" disabled={mlBusy} onClick={() => void refreshAdaptiveSuggestions()}>Refresh</button>
+                <button className="part2-btn" disabled={mlBusy || mlFeedbackCount === 0} onClick={() => void trainAdaptiveModel()}>Recalculate rankings</button>
+              </div>
+              <p className="panel-hint">{mlMessage}</p>
+              {mlSuggestions.length === 0 ? (
+                <p className="outliner-empty">Suggestions will appear after you provide feedback.</p>
+              ) : mlSuggestions.map((suggestion) => (
+                <div className="stack-card" key={suggestion.action}>
+                  <div className="stack-card-head"><b>{suggestion.action.replaceAll('-', ' ')}</b><span>{suggestion.evidenceCount ? Math.round(suggestion.confidence * 100) + '%' : 'NEW'}</span></div>
+                  <p className="panel-hint">{suggestion.evidenceCount ? suggestion.evidenceCount + ' examples · ' + (suggestion.source === 'context-similarity' ? 'similar-context matches' : 'feedback history') : 'Starter idea · no learned preference yet'}</p>
+                  <div className="mesh-action-row">
+                    <button className="paint-mode" disabled={mlBusy} onClick={() => void submitAdaptiveFeedback(suggestion.action, true)}>Useful</button>
+                    <button className="paint-mode" disabled={mlBusy} onClick={() => void submitAdaptiveFeedback(suggestion.action, false)}>Not useful</button>
+                  </div>
+                </div>
+              ))}
+              <div className="panel-divider" />
+              <button className="model-action" disabled={mlBusy || mlFeedbackCount === 0} onClick={() => void resetAdaptiveLearning()}>Reset learned preferences</button>
+              <p className="panel-hint">Training starts after 12 examples with both positive and negative feedback. Learning stays on this device.</p>
             </div>
           )}
         </aside>
