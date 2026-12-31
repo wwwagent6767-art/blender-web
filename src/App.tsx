@@ -74,7 +74,6 @@ import { setOriginToCenterOfMass, setOriginToCursor, setOriginToGeometry } from 
 import { SurfaceInteractionTracker, type SurfaceHitRecord } from './editor/surfaceTracker';
 import { analyzeReferenceImage, matchReferenceToSurface, SurfaceRigApplier, type ReferenceImageAnalysis, type SurfaceMatch, type RigFitResult, type SurfaceRig } from './editor/referenceRig';
 import { planReferenceImageForMeshPart } from './editor/referenceImageProjection';
-import { adaptiveRiggingAssistant, type RiggingAction, type RiggingSuggestion, type RiggingContext } from './ml/MLMaster';
 
 type ShapeKind = 'rectangle' | 'square' | 'circle' | 'ellipse' | 'triangle' | 'rightTriangle' | 'diamond' | 'pentagon' | 'hexagon' | 'octagon' | 'star' | 'arrow' | 'box' | 'sphere' | 'cylinder' | 'cone' | 'triangularPrism' | 'squarePyramid' | 'tetrahedron' | 'octahedron' | 'dodecahedron' | 'capsule';
 type ToolMode = 'select' | 'move' | 'rotate' | 'scale' | 'boxSelect' | 'circleSelect' | 'add' | 'brush' | 'text' | 'polygon';
@@ -250,7 +249,7 @@ export default function App() {
 
   const bumpScene = useCallback(() => setSceneRevision((v) => v + 1), []);
 
-  const getAdaptiveRiggingContext = useCallback((overrides: Partial<RiggingContext> = {}): RiggingContext => {
+  useEffect(() => historyRef.current.subscribe(setHistoryStatus), []);
     const selected = selectedRef.current;
     const positionAttribute = selected?.geometry.getAttribute('position');
     return {
@@ -340,11 +339,7 @@ export default function App() {
   useEffect(() => { circleRadiusRef.current = circleRadius; }, [circleRadius]);
 
   // --- Part 2: Advanced Object Management state & refs ---
-  const [rightTab, setRightTab] = useState<'scene' | 'object' | 'modifiers' | 'constraints' | 'assistant'>('scene');
-  const [mlSuggestions, setMlSuggestions] = useState<RiggingSuggestion[]>([]);
-  const [mlFeedbackCount, setMlFeedbackCount] = useState(0);
-  const [mlMessage, setMlMessage] = useState('Collecting explicit feedback.');
-  const [mlBusy, setMlBusy] = useState(false);
+  const [rightTab, setRightTab] = useState<'scene' | 'object' | 'modifiers' | 'constraints'>('scene');
   const [collections, setCollections] = useState<ObjectCollection[]>([]);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const customPivotRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
@@ -509,10 +504,11 @@ export default function App() {
       let material: THREE.MeshStandardMaterial | null = null;
       try {
         mesh.updateMatrixWorld(true);
+        setStatus('Applying reference image to the tracked ' + hit.side + ' face…');
         const worldNormal = hit.worldNormal
           ? new THREE.Vector3(...hit.worldNormal).normalize()
           : new THREE.Vector3(...hit.localNormal).transformDirection(mesh.matrixWorld).normalize();
-        const plan = planReferenceImageForMeshPart(mesh, worldNormal, image.naturalWidth, image.naturalHeight);
+        const plan = planReferenceImageForMeshPart(mesh, worldNormal, image.naturalWidth, image.naturalHeight, new THREE.Vector3(...hit.worldPosition));
         const crop = plan.crop;
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(image.naturalWidth * (crop.u1 - crop.u0)));
@@ -3328,7 +3324,7 @@ export default function App() {
                  <span>{referenceAnalysis.rig.template.replace('-', ' ')} · {referenceAnalysis.rig.scope} scope</span>
                  <span>{referenceAnalysis.width} × {referenceAnalysis.height}px · {referenceAnalysis.rig.nodes.length} detailed reference nodes</span>
                  <small>{referenceAnalysis.warnings[0]}</small>
-                 {referenceMatch && <div className="reference-match-result"><b>Surface match: {referenceMatch.matchedSide.toUpperCase()}</b><span>{referenceMatch.decision} · {Math.round(referenceMatch.confidence * 100)}% heuristic confidence</span><small>{referenceMatch.reason}</small></div>}{rigFitResult?.shapeMismatch && <div className="reference-match-result"><b>Shape mismatch detected</b><span>Rig proportions preserved · crop region calculated</span><small>The existing rig proportions are preserved. The calculated crop is used by the reference surface decal.</small><div className="mesh-action-row"><button className="paint-mode" onClick={() => void submitDefaultSystemFeedback(false, { referenceAspectRatio: referenceAnalysis.aspect, rigAspectRatio: rigFitResult.surfaceBounds.width / Math.max(1e-4, rigFitResult.surfaceBounds.height), shapeMismatch: true })}>Not useful · default</button><button className="paint-mode" onClick={() => void submitDefaultSystemFeedback(true, { referenceAspectRatio: referenceAnalysis.aspect, rigAspectRatio: rigFitResult.surfaceBounds.width / Math.max(1e-4, rigFitResult.surfaceBounds.height), shapeMismatch: true })}>Useful</button></div></div>}{surfaceRig && <div className="reference-match-result"><b>Surface Rig: {surfaceRig.nodes.length} nodes</b><span>Face {surfaceRig.sourceFaceIndex ?? 'N/A'} · {surfaceRig.side}</span>{rigFitResult && <><span>Fitted patch: {(rigFitResult.scale.u * 100).toFixed(1)}% × {(rigFitResult.scale.v * 100).toFixed(1)}% of surface</span><small>{rigFitResult.reason}</small></>}</div>}
+                 {referenceMatch && <div className="reference-match-result"><b>Surface match: {referenceMatch.matchedSide.toUpperCase()}</b><span>{referenceMatch.decision} · {Math.round(referenceMatch.confidence * 100)}% heuristic confidence</span><small>{referenceMatch.reason}</small></div>}{rigFitResult?.shapeMismatch && <div className="reference-match-result"><b>Shape mismatch detected</b><span>Rig proportions preserved · crop region calculated</span><small>The existing rig proportions are preserved. The calculated crop is used by the reference surface decal.</small></div>}{surfaceRig && <div className="reference-match-result"><b>Surface Rig: {surfaceRig.nodes.length} nodes</b><span>Face {surfaceRig.sourceFaceIndex ?? 'N/A'} · {surfaceRig.side}</span>{rigFitResult && <><span>Fitted patch: {(rigFitResult.scale.u * 100).toFixed(1)}% × {(rigFitResult.scale.v * 100).toFixed(1)}% of surface</span><small>{rigFitResult.reason}</small></>}</div>}
                </div>}
                {referenceImage && !referenceApplyDismissed && <div className="reference-apply-prompt" onPointerDown={event => event.stopPropagation()}>
                  <strong>Would you like to apply the reference image?</strong>
@@ -3425,7 +3421,6 @@ export default function App() {
             <button className={rightTab === 'object' ? 'active' : ''} onClick={() => setRightTab('object')}>Object</button>
             <button className={rightTab === 'modifiers' ? 'active' : ''} onClick={() => setRightTab('modifiers')}>Modifiers{activeModifiers.length > 0 ? ` (${activeModifiers.length})` : ''}</button>
             <button className={rightTab === 'constraints' ? 'active' : ''} onClick={() => setRightTab('constraints')}>Constraints{activeConstraints.length > 0 ? ` (${activeConstraints.length})` : ''}</button>
-            <button className={rightTab === 'assistant' ? 'active' : ''} onClick={() => setRightTab('assistant')}>AI Rig</button>
           </div>
 
           {showMeshTab && meshTabAvailable && <div className="mesh-workspace"><div className="panel-heading">MESH WORKSPACE <span>EDIT</span></div><div className="mesh-target">{selectedRef.current?.userData.isMergedMesh?selectedName:selectedRef.current?.userData.modelId?'Model part · '+selectedName:selectedRef.current?.userData.mergeOwner?'Source part · '+selectedName:'Select a mesh object or model part'}</div><div className="panel-heading">SOURCE PARTS <span>{meshParts.length}</span></div>{selectedRef.current?.userData.isMergedMesh && meshParts.map((part,index)=><button key={part.name+'-'+index} className="model-action" onClick={()=>selectMergedPart(index)}>◈ {part.name} · X {part.position.x.toFixed(2)} Y {part.position.y.toFixed(2)} Z {part.position.z.toFixed(2)}</button>)}{!meshEditActive?<><p className="panel-hint">Edit the fused geometry directly. The mesh becomes translucent and wireframed while you manipulate it.</p><button className="model-action" onClick={beginMeshEdit}>Manipulate Mesh</button></>:<><div className="mesh-edit-status">EDIT MODE · COLLISION FLAG PAUSED</div><div className="mesh-physics-note">Physics integration is not active in this viewport yet. Edit mode pauses the mesh collision flag and restores it on OK.</div><label className="mesh-vector-toggle"><input type="checkbox" checked={showMeshVectorPoints} onChange={event=>setShowMeshVectorPoints(event.target.checked)}/> <span><b>Mesh Vector Points</b><small>Show draggable corners, edge midpoints and face points</small></span></label><div className="panel-heading">PART SHAPE · GEOMETRY</div><button className="model-action" onClick={resetSelectedShape}>Reset Shape</button><div className="panel-heading">TOPOLOGY</div><button className="model-action" onClick={subdivideSelectedMesh}>Subdivide ×4</button><button className="model-action" onClick={weldSelectedMesh}>Weld duplicate vertices</button><div className="panel-heading">SURFACE</div><button className="model-action" onClick={()=>recalcMeshNormals(false)}>Smooth shading / recalculate normals</button><button className="model-action" onClick={()=>recalcMeshNormals(true)}>Flat shading</button><div className="panel-heading">SCULPT</div><div className="mesh-action-row"><button className="paint-mode" onClick={()=>inflateMesh(0.035)}>Inflate +</button><button className="paint-mode" onClick={()=>inflateMesh(-0.035)}>Deflate −</button></div><div className="panel-heading">ORIGIN</div><button className="model-action" onClick={centerMeshOrigin}>Center origin</button><button className="model-action" onClick={applyMeshScale}>Apply object scale</button><div className="panel-divider"/><button className="model-action mesh-accept" onClick={()=>finishMeshEdit(true)}>OK · Apply mesh</button><button className="model-action" onClick={()=>finishMeshEdit(false)}>Cancel · Restore</button></>}<div className="panel-divider"/><button className="model-action" onClick={()=>setShowMeshTab(false)}>Back to Scene</button></div>}
@@ -3772,32 +3767,6 @@ export default function App() {
             </div>
           )}
 
-          {rightTab === 'assistant' && (
-            <div className="stack-panel">
-              <div className="panel-heading">ADAPTIVE RIGGING ASSISTANT <span>{mlFeedbackCount} SAMPLES</span></div>
-              <p className="panel-hint">Learns from explicit useful / not useful feedback. Scene geometry and object names are not uploaded. Suggestions never change a rig automatically.</p>
-              <div className="stack-add-row">
-                <button className="part2-btn" disabled={mlBusy} onClick={() => void refreshAdaptiveSuggestions()}>Refresh</button>
-                <button className="part2-btn" disabled={mlBusy || mlFeedbackCount === 0} onClick={() => void trainAdaptiveModel()}>Recalculate rankings</button>
-              </div>
-              <p className="panel-hint">{mlMessage}</p>
-              {mlSuggestions.length === 0 ? (
-                <p className="outliner-empty">Suggestions will appear after you provide feedback.</p>
-              ) : mlSuggestions.map((suggestion) => (
-                <div className="stack-card" key={suggestion.action}>
-                  <div className="stack-card-head"><b>{suggestion.action.replaceAll('-', ' ')}</b><span>{suggestion.evidenceCount ? Math.round(suggestion.confidence * 100) + '%' : 'NEW'}</span></div>
-                  <p className="panel-hint">{suggestion.evidenceCount ? suggestion.evidenceCount + ' examples · ' + (suggestion.source === 'context-similarity' ? 'similar-context matches' : 'feedback history') : 'Starter idea · no learned preference yet'}</p>
-                  <div className="mesh-action-row">
-                    <button className="paint-mode" disabled={mlBusy} onClick={() => void submitAdaptiveFeedback(suggestion.action, true)}>Useful</button>
-                    <button className="paint-mode" disabled={mlBusy} onClick={() => void submitAdaptiveFeedback(suggestion.action, false)}>Not useful</button>
-                  </div>
-                </div>
-              ))}
-              <div className="panel-divider" />
-              <button className="model-action" disabled={mlBusy || mlFeedbackCount === 0} onClick={() => void resetAdaptiveLearning()}>Reset learned preferences</button>
-              <p className="panel-hint">Training starts after 12 examples with both positive and negative feedback. Learning stays on this device.</p>
-            </div>
-          )}
         </aside>
       </section>
       <footer className="statusbar"><span><i className="status-live" /> READY</span><span>BLENDER-WEB · INTERACTIVE 3D STAGE</span><span>Three.js · WebGL</span></footer>
